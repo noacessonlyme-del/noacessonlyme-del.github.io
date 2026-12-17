@@ -1,0 +1,24 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><meta name="robots" content="noindex">
+<title>Sign-in done – ClipBot</title><link rel="stylesheet" href="style.css">
+<style>.box{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px;margin-top:20px}
+textarea{width:100%;min-height:110px;background:#0b0b12;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:12px;font:14px ui-monospace,Consolas,monospace;word-break:break-all}
+button.btn{border:0;cursor:pointer;font-size:1rem;margin-top:12px}.err{color:#ff6b81}.ok{color:var(--accent2)}</style></head><body>
+<main class="doc">
+<h1>✂ Almost done!</h1>
+<p id="msg">Copy this whole address from your browser's address bar and paste it into StreamHub under the log, then press <b>Send</b>.</p>
+<div class="box">
+<textarea id="url" readonly></textarea>
+<button class="btn" id="copy">Copy address</button> <span id="status"></span>
+</div>
+<p class="muted">This page does not save or send anything. The code works only once and only in your StreamHub app.</p>
+</main>
+<script>
+var u=location.href,p=new URLSearchParams(location.search),t=document.getElementById('url');
+t.value=u;
+if(p.get('error')){var m=document.getElementById('msg');m.className='err';m.textContent='Sign-in did not finish: '+(p.get('error_description')||p.get('error'))+'. Go back to StreamHub and try again.';}
+else if(!p.get('code')){document.getElementById('msg').textContent='No sign-in code found on this page. Start the TikTok sign-in from StreamHub.';}
+document.getElementById('copy').onclick=function(){var s=document.getElementById('status');
+(navigator.clipboard?navigator.clipboard.writeText(u):Promise.reject()).then(function(){s.className='ok';s.textContent='Copied!'},function(){t.select();document.execCommand('copy');s.className='ok';s.textContent='Copied!'});};
+t.onclick=function(){t.select()};
+</script></body></html>
