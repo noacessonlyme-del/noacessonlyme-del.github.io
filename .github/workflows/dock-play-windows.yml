@@ -66,7 +66,7 @@ jobs:
       - name: Build
         working-directory: src
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHIAKI_ENABLE_CLI=OFF
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHIAKI_ENABLE_CLI=OFF -DCHIAKI_ENABLE_TESTS=OFF
           cmake --build build --config Release --target chiaki
           ./scripts/deploy-windows-msys2.sh chiaki-ng-Win build/gui/chiaki.exe "$PWD/build/third-party/cpp-steam-tools" /ucrt64 gui/src/qml
       - name: Start it once
