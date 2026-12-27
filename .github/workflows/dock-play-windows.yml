@@ -1,0 +1,97 @@
+name: Build Dock Play for Windows
+on:
+  workflow_dispatch:
+  push:
+    paths: ['dockplay-windows/**', '.github/workflows/dock-play-windows.yml']
+permissions:
+  contents: write
+concurrency: dock-play-windows
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: msys2 {0}
+    env:
+      # The exact chiaki-ng version that Dock Play for Windows is based on
+      BASE_COMMIT: def191b43e20712294dea77eab97b6696a145924
+      LIBPLACEBO_VERSION: 3be579e6c7f6b421d9ac3ab4860edc437c50b3eb
+    steps:
+      - name: Keep line endings
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: mingw64
+          update: true
+          install: git diffutils make unzip zip
+          pacboy: >-
+            ca-certificates:p cc:p cmake:p curl:p fast_float:p fftw:p json-c:p libevent:p lcms2:p libdovi:p
+            meson:p miniupnpc:p gcc:p nasm:p ninja:p openssl:p opus:p pkgconf:p protobuf:p python:p
+            python-psutil:p python-glad:p python-jinja:p python-pip:p qt6-base:p qt6-declarative:p qt6-svg:p
+            shaderc:p speexdsp:p spirv-cross:p vulkan:p vulkan-headers:p
+      - name: Get the source and apply the Dock Play changes
+        run: |
+          git config --global core.autocrlf false
+          git clone https://github.com/streetpea/chiaki-ng.git src
+          cd src
+          git checkout "$BASE_COMMIT"
+          git submodule update --init --recursive third-party
+          git apply ../dockplay-windows/dock-play-windows.patch
+          pip install protobuf
+      - name: Test pairing against a fake PS5
+        run: |
+          g++ -std=c++20 -Isrc/gui/include dockplay-windows/autopair_test.cpp src/gui/src/autopair.cpp -o autopair_test.exe $(pkg-config --cflags --libs Qt6Network Qt6Core)
+          ./autopair_test.exe
+      - name: Build libplacebo
+        working-directory: src
+        run: scripts/build-libplacebo-windows.sh
+      - name: Get ffmpeg
+        run: |
+          curl -fLO https://github.com/streetpea/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.0-latest-win64-gpl-shared-9.0.zip
+          unzip -q ffmpeg-n9.0-latest-win64-gpl-shared-9.0.zip
+          cp -a ffmpeg-n9.0-latest-win64-gpl-shared-9.0/{bin,include,lib} /mingw64/
+      - name: Build SDL
+        working-directory: src
+        run: |
+          INSTALL_PREFIX=/mingw64 scripts/build-sdl2-compat.sh .
+          INSTALL_PREFIX=/mingw64 scripts/build-hidapi.sh .
+          cp /mingw64/lib/pkgconfig/sdl2-compat.pc /mingw64/lib/pkgconfig/sdl2.pc
+      - name: Build
+        working-directory: src
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHIAKI_ENABLE_CLI=OFF
+          cmake --build build --config Release --target chiaki
+          ./scripts/deploy-windows-msys2.sh chiaki-ng-Win build/gui/chiaki.exe "$PWD/build/third-party/cpp-steam-tools" /mingw64 gui/src/qml
+      - name: Start it once
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $p = Start-Process -PassThru -WorkingDirectory src\chiaki-ng-Win src\chiaki-ng-Win\chiaki.exe -ArgumentList '--opengl'
+          Start-Sleep 25
+          $p.Refresh()
+          if ($p.HasExited) {
+            $code = '0x{0:X8}' -f $p.ExitCode
+            echo "exited with $code"
+            # A missing DLL or function; other failures can come from this machine having no graphics card
+            if ($code -in '0xC0000135', '0xC0000139', '0xC000007B') { exit 1 }
+          } else {
+            echo "still running, window title: $($p.MainWindowTitle)"
+            Stop-Process $p
+          }
+          exit 0
+      - name: Make the installer
+        uses: Minionguyjpro/Inno-Setup-Action@v1.2.9
+        with:
+          path: src/scripts/chiaki-ng.iss
+          options: /O+
+      - name: Publish
+        shell: pwsh
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release create "dock-play-windows-$env:GITHUB_RUN_NUMBER" src/DockPlay-Windows-Setup.exe --target $env:GITHUB_SHA --latest=false --title "Dock Play for Windows, build $env:GITHUB_RUN_NUMBER" --notes "Download DockPlay-Windows-Setup.exe on your laptop and open it."
+          exit $LASTEXITCODE
