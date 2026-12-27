@@ -61,15 +61,16 @@ jobs:
               foreach ($t in 'starting test', 'PSN Account-ID: AbCd+f/h1jk=', 'Remote Play PIN: 01234567') { $o = [Text.Encoding]::ASCII.GetBytes("[LinkDev-headless] $t`n"); $s.Write($o, 0, $o.Length); Start-Sleep -Milliseconds 200 }
               "fake PS5 got $n bytes"; Start-Sleep 60
             }
-            Click 980 65; Shot 'a'
+            [System.Windows.Forms.SendKeys]::SendWait('{F2}'); Start-Sleep 2; Shot 'a'
             Click 610 151
             [System.Windows.Forms.SendKeys]::SendWait('127.0.0.1'); Start-Sleep 1
-            [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 1; Shot 'b'
-            Click 975 65; Shot 'c'
-            Click 512 180; Shot 'd'
-            [System.Windows.Forms.SendKeys]::SendWait('{TAB}'); Start-Sleep 1
-            [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 1; Shot 'e'
-            Start-Sleep 3; Shot 'f'
+            [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 1
+            Click 975 65
+            Click 512 180; Shot 'b'
+            Click 790 330; Shot 'c'
+            Click 60 65
+            [System.Windows.Forms.SendKeys]::SendWait('{TAB}{TAB}'); Start-Sleep 1; Shot 'd'
+            Click 370 220; Start-Sleep 4; Shot 'e'
           }
           echo '--- fake'; if ($fake) { Receive-Job $fake }
           echo '--- stderr'; Get-Content err.txt | Where-Object { $_ -notmatch 'libplacebo' } | Select-Object -Last 60
