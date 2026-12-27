@@ -51,12 +51,26 @@ jobs:
           Shot 'main'
           if (-not $p.HasExited) {
             Add-Type 'using System; using System.Runtime.InteropServices; public class W { [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, IntPtr e); }'
-            [W]::ShowWindow($p.MainWindowHandle, 3) | Out-Null
             [W]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
-            Start-Sleep 3
-            Shot 'max'
+            function Click($x, $y) { [W]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 300; [W]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 100; [W]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep 2 }
+            # A fake PS5 ELF loader on this computer
+            $fake = Start-Job {
+              $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 9021); $l.Start()
+              $c = $l.AcceptTcpClient(); $s = $c.GetStream(); $buf = New-Object byte[] 65536; $n = 0
+              while ($n -lt 111920) { $r = $s.Read($buf, 0, $buf.Length); if ($r -le 0) { break }; $n += $r }
+              foreach ($t in 'starting test', 'PSN Account-ID: AbCd+f/h1jk=', 'Remote Play PIN: 01234567') { $o = [Text.Encoding]::ASCII.GetBytes("[LinkDev-headless] $t`n"); $s.Write($o, 0, $o.Length); Start-Sleep -Milliseconds 200 }
+              "fake PS5 got $n bytes"; Start-Sleep 60
+            }
+            Click 452 460; Shot 'a'
+            Click 980 65; Shot 'b'
+            [System.Windows.Forms.SendKeys]::SendWait('127.0.0.1'); Start-Sleep 1; Shot 'c'
+            Click 975 65; Shot 'd'
+            Click 512 180; Shot 'e'
+            Click 512 180; Shot 'f'
+            [System.Windows.Forms.SendKeys]::SendWait('{TAB}'); Start-Sleep 1; Shot 'g'
           }
-          echo '--- stderr'; Get-Content err.txt -TotalCount 80
+          echo '--- fake'; if ($fake) { Receive-Job $fake }
+          echo '--- stderr'; Get-Content err.txt | Where-Object { $_ -notmatch 'libplacebo' } | Select-Object -Last 60
           echo '--- stdout'; Get-Content out.txt -TotalCount 40
           Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='Application Error'} -MaxEvents 2 -ErrorAction SilentlyContinue | ForEach-Object { $_.Message }
           exit 0
