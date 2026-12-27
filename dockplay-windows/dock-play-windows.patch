@@ -6338,9 +6338,18 @@ index 77dbe8f..5eb0e90 100644
  	if(!parser.isSet(profile_option))
  		use_alt_settings = true;
 diff --git a/gui/src/qml/Main.qml b/gui/src/qml/Main.qml
-index 141eacc..83810ae 100644
+index 141eacc..ac62f88 100644
 --- a/gui/src/qml/Main.qml
 +++ b/gui/src/qml/Main.qml
+@@ -12,7 +12,7 @@ Item {
+     readonly property bool preferSeparateStreamSettingsWindows: Chiaki.window.runtimeRendererBackend === 1 && Chiaki.session
+     property bool useSeparateStreamSettingsWindows: false
+     Material.theme: Material.Dark
+-    Material.accent: "#00a7ff"
++    Material.accent: "#3fb7d8"
+ 
+     function controllerButton(name) {
+         let type = "deck";
 @@ -169,7 +169,7 @@ Item {
  
      function showRendererFallbackDialog(reason) {
@@ -6351,19 +6360,30 @@ index 141eacc..83810ae 100644
  
      function showRemindDialog(title, text, remotePlay, callback) {
 diff --git a/gui/src/qml/MainView.qml b/gui/src/qml/MainView.qml
-index bbb4af3..cfd62e3 100644
+index bbb4af3..246d580 100644
 --- a/gui/src/qml/MainView.qml
 +++ b/gui/src/qml/MainView.qml
-@@ -14,7 +14,7 @@ Pane {
-         {
-             root.initialAsk = true;
-             if(Chiaki.settings.addSteamShortcutAsk && (typeof Chiaki.createSteamShortcut === "function"))
+@@ -10,19 +10,6 @@ Pane {
+     id: consolePane
+     StackView.onActivated: {
+         forceActiveFocus(Qt.TabFocusReason);
+-        if(!Chiaki.autoConnect && !root.initialAsk && !Chiaki.window.directStream)
+-        {
+-            root.initialAsk = true;
+-            if(Chiaki.settings.addSteamShortcutAsk && (typeof Chiaki.createSteamShortcut === "function"))
 -                root.showRemindDialog(qsTr("Official Steam artwork + controller layout"), qsTr("Would you like to either create a new non-Steam game for chiaki-ng\nor update an existing non-Steam game with the official artwork and controller layout?") + "\n\n" + qsTr("(Note: If you select no now and want to do this later, click the button or press R3 from the main menu.)"), false, () => root.showSteamShortcutDialog(true));
-+                root.showRemindDialog(qsTr("Official Steam artwork + controller layout"), qsTr("Would you like to either create a new non-Steam game for Dock Play\nor update an existing non-Steam game with the official artwork and controller layout?") + "\n\n" + qsTr("(Note: If you select no now and want to do this later, click the button or press R3 from the main menu.)"), false, () => root.showSteamShortcutDialog(true));
-             else if(Chiaki.settings.remotePlayAsk)
-             {
-                 if(!Chiaki.settings.psnRefreshToken || !Chiaki.settings.psnAuthToken || !Chiaki.settings.psnAuthTokenExpiry || !Chiaki.settings.psnAccountId)
-@@ -415,7 +415,7 @@ Pane {
+-            else if(Chiaki.settings.remotePlayAsk)
+-            {
+-                if(!Chiaki.settings.psnRefreshToken || !Chiaki.settings.psnAuthToken || !Chiaki.settings.psnAuthTokenExpiry || !Chiaki.settings.psnAccountId)
+-                    root.showRemindDialog(qsTr("Remote Play via PSN"), qsTr("Would you like to connect to PSN?\nThis enables:\n- Automatic registration\n- Playing outside of your home network without port forwarding?") + "\n\n" + qsTr("(Note: If you select no now and want to do this later, go to the Config section of the settings.)"), true, () => root.showPSNTokenDialog(false));
+-                else
+-                    Chiaki.settings.remotePlayAsk = false;
+-            }
+-        }
+     }
+     Keys.onUpPressed: {
+         if(hostsView.currentItem && hostsView.currentItem.visible)
+@@ -415,7 +402,7 @@ Pane {
              bottom: parent.bottom
              margins: 20
          }
