@@ -1,0 +1,733 @@
+diff --git a/android/app/build.gradle b/android/app/build.gradle
+index 266363e..36d4a1f 100644
+--- a/android/app/build.gradle
++++ b/android/app/build.gradle
+@@ -26,11 +26,11 @@ android {
+     compileSdk 36
+     ndkVersion '26.1.10909125'
+     defaultConfig {
+-        applicationId "io.github.yazanj082.momiji"
+-        minSdk 24
++        applicationId "app.dockplay.remote"
++        minSdk 26
+         targetSdk 36
+-        versionCode 33
+-        versionName "1.2.1"
++        versionCode 1
++        versionName "1.0.0"
+         externalNativeBuild {
+             cmake {
+                 // Reproducible builds: no build machine paths in the native code (e.g. from __FILE__),
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index 76217e8..a7374d9 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -17,6 +17,10 @@
+     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
+     <!-- Browsers that can show Sony's sign-in as part of the app -->
+     <queries>
++        <!-- To open Tailscale from here -->
++        <package android:name="com.tailscale.ipn" />
++        <!-- Streams the PC -->
++        <package android:name="com.limelight" />
+         <intent>
+             <action android:name="android.support.customtabs.action.CustomTabsService" />
+         </intent>
+@@ -26,7 +30,7 @@
+         android:allowBackup="false"
+         android:dataExtractionRules="@xml/data_extraction_rules"
+         android:icon="@mipmap/ic_launcher"
+-        android:banner="@drawable/banner"
++        android:banner="@mipmap/ic_launcher"
+         android:label="@string/app_name"
+         android:roundIcon="@mipmap/ic_launcher_round"
+         android:supportsRtl="true"
+diff --git a/android/app/src/main/java/com/metallic/chiaki/common/Tailscale.kt b/android/app/src/main/java/com/metallic/chiaki/common/Tailscale.kt
+new file mode 100644
+index 0000000..0a06bd3
+--- /dev/null
++++ b/android/app/src/main/java/com/metallic/chiaki/common/Tailscale.kt
+@@ -0,0 +1,60 @@
++// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
++
++package com.metallic.chiaki.common
++
++import android.content.ActivityNotFoundException
++import android.content.Context
++import android.content.Intent
++import android.net.ConnectivityManager
++import android.net.NetworkCapabilities
++import android.net.Uri
++import android.widget.Toast
++
++/** Reaching a console over the user's own Tailscale network */
++object Tailscale
++{
++	private const val PACKAGE = "com.tailscale.ipn"
++	private const val MOONLIGHT_PACKAGE = "com.limelight"
++
++	/** Tailscale hands out 100.64.0.0/10, and names that end in .ts.net */
++	fun isAddress(host: String): Boolean
++	{
++		val address = host.trim().lowercase().removeSuffix(".")
++		if(address.endsWith(".ts.net") || address.startsWith("fd7a:115c:a1e0:"))
++			return true
++		val parts = address.split('.')
++		if(parts.size != 4)
++			return false
++		val numbers = parts.map { it.toIntOrNull() ?: return false }
++		return numbers.all { it in 0..255 } && numbers[0] == 100 && numbers[1] in 64..127
++	}
++
++	/** Whether any VPN is on: Android doesn't tell which app it belongs to */
++	fun isVpnActive(context: Context): Boolean
++	{
++		val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
++		val network = manager.activeNetwork ?: return false
++		return manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ?: false
++	}
++
++	/** Opens the Tailscale app, or its store page if it isn't installed */
++	fun open(context: Context) = openApp(context, PACKAGE)
++
++	/** Moonlight streams the PC, over Tailscale as well */
++	fun openMoonlight(context: Context) = openApp(context, MOONLIGHT_PACKAGE)
++
++	private fun openApp(context: Context, packageName: String)
++	{
++		val storePage = "https://play.google.com/store/apps/details?id=$packageName"
++		val intent = context.packageManager.getLaunchIntentForPackage(packageName)
++			?: Intent(Intent.ACTION_VIEW, Uri.parse(storePage))
++		try
++		{
++			context.startActivity(intent)
++		}
++		catch(e: ActivityNotFoundException)
++		{
++			Toast.makeText(context, storePage, Toast.LENGTH_LONG).show()
++		}
++	}
++}
+diff --git a/android/app/src/main/java/com/metallic/chiaki/main/MainActivity.kt b/android/app/src/main/java/com/metallic/chiaki/main/MainActivity.kt
+index 74b10de..2a6b4f9 100644
+--- a/android/app/src/main/java/com/metallic/chiaki/main/MainActivity.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/main/MainActivity.kt
+@@ -9,7 +9,6 @@ import android.content.Intent
+ import android.content.res.Configuration
+ import android.graphics.Rect
+ import android.net.ConnectivityManager
+-import android.net.NetworkCapabilities
+ import android.net.Uri
+ import android.os.Bundle
+ import android.os.Handler
+@@ -94,7 +93,7 @@ class MainActivity : AppCompatActivity()
+ 
+ 		binding.floatingActionButton.setOnClickListener { showAddConsoleSheet() }
+ 		binding.emptyDiscoverButton.setOnClickListener { viewModel.discoveryManager.active = true }
+-		binding.emptyInternetPlayButton.setOnClickListener { startActivity(SettingsActivity.internetPlayIntent(this)) }
++		binding.emptyInternetPlayButton.setOnClickListener { showTailscaleSetup() }
+ 		binding.emptyHelpButton.setOnClickListener { ConnectionHelp.showConsoleNotFound(this) }
+ 
+ 		viewModel = ViewModelProvider(this, viewModelFactory {
+@@ -178,22 +177,53 @@ class MainActivity : AppCompatActivity()
+ 			binding.emptyInfoTextView.setText(when
+ 			{
+ 				!discoveryActive -> R.string.display_hosts_empty_discovery_off_info
+-				isVpnActive() -> R.string.display_hosts_empty_vpn_info
++				Tailscale.isVpnActive(this) -> R.string.display_hosts_empty_vpn_info
+ 				else -> R.string.display_hosts_empty_discovery_on_info
+ 			})
+ 			binding.emptyDiscoverButton.visibility = if(discoveryActive) View.GONE else View.VISIBLE
+-			// Registered consoles that aren't here can be played through PSN
+-			binding.emptyInternetPlayButton.visibility = if(viewModel.psnAccount.isSignedIn) View.GONE else View.VISIBLE
++			binding.emptyInternetPlayButton.visibility = View.VISIBLE
+ 		}
+ 		else
+ 			binding.emptyInfoLayout.visibility = View.GONE
+ 	}
+ 
+-	private fun isVpnActive(): Boolean
++	private fun showTailscaleSetup()
+ 	{
+-		val connectivityManager = getSystemService(ConnectivityManager::class.java) ?: return false
+-		val network = connectivityManager.activeNetwork ?: return false
+-		return connectivityManager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ?: false
++		MaterialAlertDialogBuilder(this)
++			.setTitle(R.string.tailscale_setup_title)
++			.setMessage(R.string.tailscale_setup_text)
++			.setPositiveButton(R.string.tailscale_add_ps5) { _, _ -> addManualConsole() }
++			.setNeutralButton(R.string.tailscale_open) { _, _ -> Tailscale.open(this) }
++			.setNegativeButton(android.R.string.cancel, null)
++			.show()
++	}
++
++	private fun showPc()
++	{
++		MaterialAlertDialogBuilder(this)
++			.setTitle(R.string.pc_title)
++			.setMessage(R.string.pc_text)
++			.setPositiveButton(R.string.pc_open) { _, _ -> Tailscale.openMoonlight(this) }
++			.setNeutralButton(R.string.tailscale_open) { _, _ -> Tailscale.open(this) }
++			.setNegativeButton(android.R.string.cancel, null)
++			.show()
++	}
++
++	/** Without Tailscale its addresses lead nowhere, and connecting would only time out */
++	private fun withTailscale(host: DisplayHost, action: () -> Unit)
++	{
++		if(!Tailscale.isAddress(host.host) || Tailscale.isVpnActive(this))
++		{
++			action()
++			return
++		}
++		MaterialAlertDialogBuilder(this)
++			.setTitle(R.string.tailscale_off_title)
++			.setMessage(R.string.tailscale_off_text)
++			.setPositiveButton(R.string.tailscale_open) { _, _ -> Tailscale.open(this) }
++			.setNeutralButton(R.string.tailscale_connect_anyway) { _, _ -> action() }
++			.setNegativeButton(android.R.string.cancel, null)
++			.show()
+ 	}
+ 
+ 	override fun onConfigurationChanged(newConfig: Configuration)
+@@ -215,6 +245,14 @@ class MainActivity : AppCompatActivity()
+ 			dialog.dismiss()
+ 			showRegistration()
+ 		}
++		sheet.tailscaleItem.setOnClickListener {
++			dialog.dismiss()
++			showTailscaleSetup()
++		}
++		sheet.pcItem.setOnClickListener {
++			dialog.dismiss()
++			showPc()
++		}
+ 		sheet.addManualItem.setOnClickListener {
+ 			dialog.dismiss()
+ 			addManualConsole()
+@@ -302,6 +340,12 @@ class MainActivity : AppCompatActivity()
+ 			true
+ 		}
+ 
++		R.id.action_pc ->
++		{
++			showPc()
++			true
++		}
++
+ 		R.id.action_settings ->
+ 		{
+ 			Intent(this, SettingsActivity::class.java).also {
+@@ -372,7 +416,7 @@ class MainActivity : AppCompatActivity()
+ 			fun connect() {
+ 				val preferences = Preferences(this)
+ 				startStream(host, ConnectInfo(host.isPS5, host.host, registeredHost.rpRegistKey, registeredHost.rpKey,
+-					preferences.videoProfile(registeredHost.serverMac, host.isPS5, away = false),
++					preferences.videoProfile(registeredHost.serverMac, host.isPS5, away = Tailscale.isAddress(host.host)),
+ 					enableDualSense = host.isPS5 && preferences.dualSenseEnabled))
+ 			}
+ 
+@@ -397,10 +441,9 @@ class MainActivity : AppCompatActivity()
+ 					.show()
+ 			}
+ 			else
+-				connect()
++				withTailscale(host) { connect() }
+ 		}
+-		else
+-		{
++		else withTailscale(host) {
+ 			Intent(this, RegistActivity::class.java).let {
+ 				it.putExtra(RegistActivity.EXTRA_HOST, host.host)
+ 				it.putExtra(RegistActivity.EXTRA_BROADCAST, false)
+diff --git a/android/app/src/main/res/drawable/ic_launcher_background.xml b/android/app/src/main/res/drawable/ic_launcher_background.xml
+index 1f8a7ee..62f4bca 100644
+--- a/android/app/src/main/res/drawable/ic_launcher_background.xml
++++ b/android/app/src/main/res/drawable/ic_launcher_background.xml
+@@ -13,8 +13,8 @@
+                 android:startY="0"
+                 android:endX="108"
+                 android:endY="108">
+-                <item android:offset="0" android:color="#FFFF8F4A" />
+-                <item android:offset="1" android:color="#FFD7361C" />
++                <item android:offset="0" android:color="#FF8FF5D9" />
++                <item android:offset="1" android:color="#FF3FB7D8" />
+             </gradient>
+         </aapt:attr>
+     </path>
+diff --git a/android/app/src/main/res/drawable/ic_launcher_foreground.xml b/android/app/src/main/res/drawable/ic_launcher_foreground.xml
+index 62c49bf..b0967e8 100644
+--- a/android/app/src/main/res/drawable/ic_launcher_foreground.xml
++++ b/android/app/src/main/res/drawable/ic_launcher_foreground.xml
+@@ -5,9 +5,7 @@
+     android:viewportWidth="108"
+     android:viewportHeight="108">
+     <path
+-        android:fillColor="#FFFFF6EE"
+-        android:strokeColor="#FFFFF6EE"
+-        android:strokeWidth="0.8"
+-        android:strokeLineJoin="round"
+-        android:pathData="M52.10,64.70 L51.93,62.97 L49.48,66.26 L47.28,64.32 L45.09,66.49 L39.82,65.58 L40.21,60.25 L42.85,58.64 L41.50,56.04 L45.29,54.46 L43.26,55.63 L40.80,57.38 L34.55,56.19 L35.76,51.81 L31.25,50.23 L28.92,42.27 L36.63,39.20 L40.65,41.78 L43.36,38.13 L48.14,42.33 L48.28,45.34 L45.00,43.10 L43.20,36.50 L48.00,35.60 L47.40,30.50 L54.00,24.50 L60.60,30.50 L60.00,35.60 L64.80,36.50 L63.00,43.10 L59.72,45.34 L59.86,42.33 L64.64,38.13 L67.35,41.78 L71.37,39.20 L79.08,42.27 L76.75,50.23 L72.24,51.81 L73.45,56.19 L67.20,57.38 L64.74,55.63 L62.71,54.46 L66.50,56.04 L65.15,58.64 L67.79,60.25 L68.18,65.58 L62.91,66.49 L60.72,64.32 L58.52,66.26 L56.07,62.97 L55.90,64.70 L55.90,77.90 Q54.00,80.30 52.10,77.90 Z M48.87,47.60 L48.87,62.60 L62.37,55.10 Z" />
++        android:fillColor="#FF0B1A24"
++        android:fillType="evenOdd"
++        android:pathData="M34,36 H74 A5,5 0 0 1 79,41 V61 A5,5 0 0 1 74,66 H34 A5,5 0 0 1 29,61 V41 A5,5 0 0 1 34,36 Z M49,43 L49,59 L62,51 Z M40,71 H68 A2.5,2.5 0 0 1 68,76 H40 A2.5,2.5 0 0 1 40,71 Z" />
+ </vector>
+diff --git a/android/app/src/main/res/drawable/ic_launcher_monochrome.xml b/android/app/src/main/res/drawable/ic_launcher_monochrome.xml
+index 5b09321..161c7bb 100644
+--- a/android/app/src/main/res/drawable/ic_launcher_monochrome.xml
++++ b/android/app/src/main/res/drawable/ic_launcher_monochrome.xml
+@@ -6,8 +6,6 @@
+     android:viewportHeight="108">
+     <path
+         android:fillColor="#FF000000"
+-        android:strokeColor="#FF000000"
+-        android:strokeWidth="0.8"
+-        android:strokeLineJoin="round"
+-        android:pathData="M52.10,64.70 L51.93,62.97 L49.48,66.26 L47.28,64.32 L45.09,66.49 L39.82,65.58 L40.21,60.25 L42.85,58.64 L41.50,56.04 L45.29,54.46 L43.26,55.63 L40.80,57.38 L34.55,56.19 L35.76,51.81 L31.25,50.23 L28.92,42.27 L36.63,39.20 L40.65,41.78 L43.36,38.13 L48.14,42.33 L48.28,45.34 L45.00,43.10 L43.20,36.50 L48.00,35.60 L47.40,30.50 L54.00,24.50 L60.60,30.50 L60.00,35.60 L64.80,36.50 L63.00,43.10 L59.72,45.34 L59.86,42.33 L64.64,38.13 L67.35,41.78 L71.37,39.20 L79.08,42.27 L76.75,50.23 L72.24,51.81 L73.45,56.19 L67.20,57.38 L64.74,55.63 L62.71,54.46 L66.50,56.04 L65.15,58.64 L67.79,60.25 L68.18,65.58 L62.91,66.49 L60.72,64.32 L58.52,66.26 L56.07,62.97 L55.90,64.70 L55.90,77.90 Q54.00,80.30 52.10,77.90 Z M48.87,47.60 L48.87,62.60 L62.37,55.10 Z" />
++        android:fillType="evenOdd"
++        android:pathData="M34,36 H74 A5,5 0 0 1 79,41 V61 A5,5 0 0 1 74,66 H34 A5,5 0 0 1 29,61 V41 A5,5 0 0 1 34,36 Z M49,43 L49,59 L62,51 Z M40,71 H68 A2.5,2.5 0 0 1 68,76 H40 A2.5,2.5 0 0 1 40,71 Z" />
+ </vector>
+diff --git a/android/app/src/main/res/drawable/ic_logo.xml b/android/app/src/main/res/drawable/ic_logo.xml
+index 3c3f8b4..7c5157d 100644
+--- a/android/app/src/main/res/drawable/ic_logo.xml
++++ b/android/app/src/main/res/drawable/ic_logo.xml
+@@ -8,9 +8,7 @@
+     <group android:translateX="-22" android:translateY="-22">
+         <path
+             android:fillColor="#FFFFFFFF"
+-            android:strokeColor="#FFFFFFFF"
+-            android:strokeWidth="0.8"
+-            android:strokeLineJoin="round"
+-            android:pathData="M52.10,64.70 L51.93,62.97 L49.48,66.26 L47.28,64.32 L45.09,66.49 L39.82,65.58 L40.21,60.25 L42.85,58.64 L41.50,56.04 L45.29,54.46 L43.26,55.63 L40.80,57.38 L34.55,56.19 L35.76,51.81 L31.25,50.23 L28.92,42.27 L36.63,39.20 L40.65,41.78 L43.36,38.13 L48.14,42.33 L48.28,45.34 L45.00,43.10 L43.20,36.50 L48.00,35.60 L47.40,30.50 L54.00,24.50 L60.60,30.50 L60.00,35.60 L64.80,36.50 L63.00,43.10 L59.72,45.34 L59.86,42.33 L64.64,38.13 L67.35,41.78 L71.37,39.20 L79.08,42.27 L76.75,50.23 L72.24,51.81 L73.45,56.19 L67.20,57.38 L64.74,55.63 L62.71,54.46 L66.50,56.04 L65.15,58.64 L67.79,60.25 L68.18,65.58 L62.91,66.49 L60.72,64.32 L58.52,66.26 L56.07,62.97 L55.90,64.70 L55.90,77.90 Q54.00,80.30 52.10,77.90 Z M48.87,47.60 L48.87,62.60 L62.37,55.10 Z" />
++            android:fillType="evenOdd"
++        android:pathData="M34,36 H74 A5,5 0 0 1 79,41 V61 A5,5 0 0 1 74,66 H34 A5,5 0 0 1 29,61 V41 A5,5 0 0 1 34,36 Z M49,43 L49,59 L62,51 Z M40,71 H68 A2.5,2.5 0 0 1 68,76 H40 A2.5,2.5 0 0 1 40,71 Z" />
+     </group>
+ </vector>
+diff --git a/android/app/src/main/res/drawable/ic_pc.xml b/android/app/src/main/res/drawable/ic_pc.xml
+new file mode 100644
+index 0000000..69ddbb4
+--- /dev/null
++++ b/android/app/src/main/res/drawable/ic_pc.xml
+@@ -0,0 +1,12 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24"
++    android:tint="?attr/colorControlNormal">
++    <path
++        android:fillColor="@android:color/white"
++        android:fillType="evenOdd"
++        android:pathData="M4,3H20A2,2 0 0 1 22,5V15A2,2 0 0 1 20,17H14V19H17V21H7V19H10V17H4A2,2 0 0 1 2,15V5A2,2 0 0 1 4,3Z M4,5V15H20V5Z" />
++</vector>
+diff --git a/android/app/src/main/res/layout/activity_main.xml b/android/app/src/main/res/layout/activity_main.xml
+index 44941f7..7250f3c 100644
+--- a/android/app/src/main/res/layout/activity_main.xml
++++ b/android/app/src/main/res/layout/activity_main.xml
+@@ -109,7 +109,7 @@
+             android:layout_width="wrap_content"
+             android:layout_height="wrap_content"
+             android:layout_marginTop="8dp"
+-            android:text="@string/preferences_internet_play_title"
++            android:text="@string/tailscale_setup_title"
+             android:visibility="gone"
+             app:icon="@drawable/ic_web" />
+ 
+diff --git a/android/app/src/main/res/layout/sheet_add_console.xml b/android/app/src/main/res/layout/sheet_add_console.xml
+index d6b0bb5..115dc1c 100644
+--- a/android/app/src/main/res/layout/sheet_add_console.xml
++++ b/android/app/src/main/res/layout/sheet_add_console.xml
+@@ -51,6 +51,41 @@
+         </LinearLayout>
+     </LinearLayout>
+ 
++    <LinearLayout
++        android:id="@+id/tailscaleItem"
++        style="@style/SheetItem"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content">
++
++        <ImageView
++            style="@style/SheetItemIcon"
++            android:layout_width="40dp"
++            android:layout_height="40dp"
++            android:src="@drawable/ic_web"
++            android:importantForAccessibility="no" />
++
++        <LinearLayout
++            android:layout_width="0dp"
++            android:layout_height="wrap_content"
++            android:layout_weight="1"
++            android:orientation="vertical">
++
++            <TextView
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:text="@string/tailscale_setup_title"
++                android:textAppearance="?attr/textAppearanceTitleMedium"
++                android:textColor="?attr/colorOnSurface" />
++
++            <TextView
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:text="@string/tailscale_setup_summary"
++                android:textAppearance="?attr/textAppearanceBodyMedium"
++                android:textColor="?attr/colorOnSurfaceVariant" />
++        </LinearLayout>
++    </LinearLayout>
++
+     <LinearLayout
+         android:id="@+id/addManualItem"
+         style="@style/SheetItem"
+@@ -85,4 +120,39 @@
+                 android:textColor="?attr/colorOnSurfaceVariant" />
+         </LinearLayout>
+     </LinearLayout>
++
++    <LinearLayout
++        android:id="@+id/pcItem"
++        style="@style/SheetItem"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content">
++
++        <ImageView
++            style="@style/SheetItemIcon"
++            android:layout_width="40dp"
++            android:layout_height="40dp"
++            android:src="@drawable/ic_pc"
++            android:importantForAccessibility="no" />
++
++        <LinearLayout
++            android:layout_width="0dp"
++            android:layout_height="wrap_content"
++            android:layout_weight="1"
++            android:orientation="vertical">
++
++            <TextView
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:text="@string/pc_title"
++                android:textAppearance="?attr/textAppearanceTitleMedium"
++                android:textColor="?attr/colorOnSurface" />
++
++            <TextView
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:text="@string/pc_summary"
++                android:textAppearance="?attr/textAppearanceBodyMedium"
++                android:textColor="?attr/colorOnSurfaceVariant" />
++        </LinearLayout>
++    </LinearLayout>
+ </LinearLayout>
+diff --git a/android/app/src/main/res/menu/main.xml b/android/app/src/main/res/menu/main.xml
+index 964e284..6e298b5 100644
+--- a/android/app/src/main/res/menu/main.xml
++++ b/android/app/src/main/res/menu/main.xml
+@@ -3,6 +3,12 @@
+     xmlns:app="http://schemas.android.com/apk/res-auto">
+ 
+     <!-- A quiet way to support the app: a heart in the toolbar, nothing that pops up -->
++    <item
++        android:id="@+id/action_pc"
++        android:title="@string/pc_title"
++        android:icon="@drawable/ic_pc"
++        app:showAsAction="ifRoom" />
++
+     <item
+         android:id="@+id/action_support"
+         android:icon="@drawable/ic_favorite"
+diff --git a/android/app/src/main/res/values/colors.xml b/android/app/src/main/res/values/colors.xml
+index b5f086d..0e97e37 100644
+--- a/android/app/src/main/res/values/colors.xml
++++ b/android/app/src/main/res/values/colors.xml
+@@ -1,14 +1,14 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <!-- Momiji: maple leaves on an autumn night -->
+-    <color name="md_primary">#FF9166</color>
+-    <color name="md_on_primary">#3D1203</color>
+-    <color name="md_primary_container">#6E2A12</color>
+-    <color name="md_on_primary_container">#FFDBCF</color>
+-    <color name="md_secondary">#F4C06C</color>
+-    <color name="md_on_secondary">#402D00</color>
+-    <color name="md_secondary_container">#433730</color>
+-    <color name="md_on_secondary_container">#FFE3C7</color>
++    <!-- Dock Play: mint on a blue night -->
++    <color name="md_primary">#6FE3C4</color>
++    <color name="md_on_primary">#00382B</color>
++    <color name="md_primary_container">#00513F</color>
++    <color name="md_on_primary_container">#A6F2DB</color>
++    <color name="md_secondary">#A9C7FF</color>
++    <color name="md_on_secondary">#0B305F</color>
++    <color name="md_secondary_container">#263B5C</color>
++    <color name="md_on_secondary_container">#D6E3FF</color>
+     <color name="md_tertiary">#9FD49B</color>
+     <color name="md_on_tertiary">#0B390F</color>
+     <color name="md_tertiary_container">#245024</color>
+@@ -17,21 +17,21 @@
+     <color name="md_on_error">#690005</color>
+     <color name="md_error_container">#93000A</color>
+     <color name="md_on_error_container">#FFDAD6</color>
+-    <color name="md_background">#151312</color>
+-    <color name="md_surface">#151312</color>
+-    <color name="md_on_surface">#EDE0DC</color>
+-    <color name="md_surface_variant">#53433F</color>
+-    <color name="md_on_surface_variant">#D8C2BB</color>
+-    <color name="md_surface_container_lowest">#100D0C</color>
+-    <color name="md_surface_container_low">#1D1A18</color>
+-    <color name="md_surface_container">#221E1C</color>
+-    <color name="md_surface_container_high">#2C2826</color>
+-    <color name="md_surface_container_highest">#373230</color>
+-    <color name="md_outline">#A08C86</color>
+-    <color name="md_outline_variant">#53433F</color>
+-    <color name="md_inverse_surface">#EDE0DC</color>
+-    <color name="md_inverse_on_surface">#362F2D</color>
+-    <color name="md_inverse_primary">#9C4323</color>
++    <color name="md_background">#0F141B</color>
++    <color name="md_surface">#0F141B</color>
++    <color name="md_on_surface">#E0E5EE</color>
++    <color name="md_surface_variant">#404A58</color>
++    <color name="md_on_surface_variant">#BFC8D6</color>
++    <color name="md_surface_container_lowest">#0A0E14</color>
++    <color name="md_surface_container_low">#151B24</color>
++    <color name="md_surface_container">#1A212B</color>
++    <color name="md_surface_container_high">#242C37</color>
++    <color name="md_surface_container_highest">#2F3743</color>
++    <color name="md_outline">#8993A1</color>
++    <color name="md_outline_variant">#404A58</color>
++    <color name="md_inverse_surface">#E0E5EE</color>
++    <color name="md_inverse_on_surface">#2C323B</color>
++    <color name="md_inverse_primary">#006B54</color>
+ 
+     <!-- Console states -->
+     <color name="state_ready">#8BD88F</color>
+diff --git a/android/app/src/main/res/values/strings.xml b/android/app/src/main/res/values/strings.xml
+index 833f153..84230ff 100644
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name" translatable="false">Momiji</string>
++    <string name="app_name" translatable="false">Dock Play</string>
+     <string name="title_settings">Settings</string>
+     <string name="alert_message_standby_wakeup">The console is in rest mode. Wake it up and connect as soon as it\'s ready, instead of connecting right away?</string>
+     <string name="alert_message_session_create_error">Failed to create Session: %s</string>
+@@ -64,54 +64,54 @@
+     <string name="action_register">Register a console</string>
+     <string name="action_register_summary">Link a PS4 or PS5 with the PIN from its Remote Play settings</string>
+     <string name="action_add_console">Add console</string>
+-    <string name="action_add_manual">Add by IP address</string>
+-    <string name="action_add_manual_summary">For a console that isn\'t found automatically</string>
++    <string name="action_add_manual">Add by Tailscale address</string>
++    <string name="action_add_manual_summary">Plays at home and away. A normal IP address works too</string>
+     <string name="regist_pin_instructions_ps4_before">On your PS4, go to</string>
+     <string name="regist_pin_instructions_ps4_navigation">Settings → Remote Play Connection Settings → Add Device</string>
+     <string name="regist_pin_instructions_ps5_before">On your PS5, go to</string>
+     <string name="regist_pin_instructions_ps5_navigation">Settings → System → Remote Play → Link Device</string>
+-    <string name="regist_pin_instructions_after">and enter the 8-digit code shown there.</string>
++    <string name="regist_pin_instructions_after">and enter the 8-digit code shown there. If that menu is greyed out, use the code from your PIN payload.</string>
+     <string name="regist_running_title">Registering…</string>
+     <string name="regist_running_info">Keep the code on your console\'s screen until this finishes.</string>
+     <string name="regist_success_title">Your console is registered</string>
+     <string name="regist_success_title_named">%s is registered</string>
+-    <string name="regist_success_info">You can now play on it from Momiji whenever it\'s on or in rest mode.</string>
++    <string name="regist_success_info">You can now play on it from Dock Play whenever it\'s on or in rest mode.</string>
+     <string name="regist_failed_title">Registration didn\'t work</string>
+     <string name="regist_failed_info">Make sure the code on your console hasn\'t expired and that this device is on the same network as the console. Then try again.</string>
+-    <string name="regist_again_failed_info">Make sure the code comes from the profile you want to play as and hasn\'t expired, and that this device is on the same network as the console. Then try again. Until then, Momiji keeps playing as the earlier account.</string>
++    <string name="regist_again_failed_info">Make sure the code comes from the profile you want to play as and hasn\'t expired, and that this device is on the same network as the console. Then try again. Until then, Dock Play keeps playing as the earlier account.</string>
+     <string name="action_start_playing">Start playing</string>
+     <string name="action_done">Done</string>
+     <string name="action_show_details">Show details</string>
+     <string name="action_hide_details">Hide details</string>
+     <string name="title_regist">Register a console</string>
+-    <string name="regist_subtitle">Link Momiji to your console in three steps.</string>
++    <string name="regist_subtitle">Link Dock Play to your console in three steps.</string>
+     <string name="title_regist_again">Change PSN account</string>
+     <string name="regist_again_subtitle">Register %s again with the account you want to play as. On the console, switch to that account\'s profile first: the code in step 3 has to come from it.</string>
+     <string name="regist_step_console">Your console</string>
+     <string name="regist_step_account">Your PlayStation account</string>
+     <string name="regist_step_pin">Link code</string>
+-    <string name="regist_account_info">Registration needs your PSN Account ID. Momiji can find it for you:</string>
++    <string name="regist_account_info">Offline account on a jailbroken PS5? Type the Account ID and code that your PIN payload shows. Only if you use a real PSN account, Dock Play can look the ID up for you:</string>
+     <string name="regist_guide_sign_in">Sign in with your Sony account. Passkeys and saved passwords work as usual.</string>
+     <string name="regist_guide_redirect">A page opens that only says “redirect”.</string>
+-    <string name="regist_guide_leaf">Tap this leaf button in the browser. Momiji then fills in your Account ID.</string>
++    <string name="regist_guide_leaf">Tap this leaf button in the browser. Dock Play then fills in your Account ID.</string>
+     <string name="psn_sign_in_reminder">After signing in, tap the leaf button on the “redirect” page.</string>
+-    <string name="hint_regist_host">Host</string>
++    <string name="hint_regist_host">PS5 address (such as 100.x.y.z)</string>
+     <string name="regist_broadcast">Broadcast</string>
+     <string name="regist_option_ps4_lt_7">PS4 &lt; 7.0</string>
+     <string name="regist_option_ps4_ge_7">PS4 ≥ 7.0, &lt; 8</string>
+     <string name="regist_option_ps4_ge_8">PS4 ≥ 8.0</string>
+     <string name="regist_option_ps5" translatable="false">PS5</string>
+     <string name="action_psn_sign_in">Sign in with Sony</string>
+-    <string name="psn_sign_in_info">Momiji only reads your Account ID and keeps nothing else.</string>
++    <string name="psn_sign_in_info">Dock Play only reads your Account ID and keeps nothing else.</string>
+     <string name="title_psn_sign_in">PlayStation Network sign-in</string>
+     <string name="psn_sign_in_fetching">Getting your Account ID…</string>
+     <string name="psn_sign_in_failed">Couldn\'t get your Account ID</string>
+     <string name="psn_sign_in_no_code">Sony didn\'t return a sign-in code.</string>
+     <string name="psn_sign_in_done">Account ID filled in</string>
+     <string name="action_try_again">Try again</string>
+-    <string name="action_psn_sign_in_finish">Finish in Momiji</string>
+-    <string name="action_psn_sign_in_in_app">No leaf button? Sign in inside Momiji</string>
+-    <string name="internet_play_sign_in_in_app">Sign in inside Momiji</string>
++    <string name="action_psn_sign_in_finish">Finish in Dock Play</string>
++    <string name="action_psn_sign_in_in_app">No leaf button? Sign in inside Dock Play</string>
++    <string name="internet_play_sign_in_in_app">Sign in inside Dock Play</string>
+     <string name="internet_play_sign_in_in_app_summary">If the browser shows no leaf button after signing in</string>
+     <string name="psn_sign_in_not_finished">Sign in first. Then tap the leaf button on the page that says \"redirect\".</string>
+     <string name="psn_sign_in_signing_in">Signing in…</string>
+@@ -120,7 +120,7 @@
+ 
+     <!-- Shortcuts, the Quick Settings tile and the widget -->
+     <string name="shortcut_play_console">Play %s</string>
+-    <string name="shortcut_console_removed">This console is no longer registered in Momiji</string>
++    <string name="shortcut_console_removed">This console is no longer registered in Dock Play</string>
+     <string name="shortcut_pin_failed">The home screen didn\'t take the shortcut</string>
+     <string name="action_add_to_home_screen">Add to home screen</string>
+     <string name="tile_open">Open</string>
+@@ -131,7 +131,7 @@
+     <string name="widget_play_description">Plays the console you played last</string>
+     <string name="widget_play_subtitle">%s · Tap to play</string>
+     <string name="widget_play_none">Tap to open</string>
+-    <string name="tv_channel_name">Momiji consoles</string>
++    <string name="tv_channel_name">Dock Play consoles</string>
+     <string name="tv_program_description">%s · Select to play</string>
+     <string name="connect_host_looking">Looking for %s…</string>
+     <string name="connect_host_your_console">your console</string>
+@@ -153,7 +153,7 @@
+     <string name="internet_play_sign_out_confirm">Sign out of PlayStation Network? Playing away from home needs a new sign-in afterwards.</string>
+     <string name="internet_play_about">How it works</string>
+     <string name="internet_play_how_title">Away from home</string>
+-    <string name="internet_play_how">The consoles of your PSN account show up on the main screen when they aren\'t on the same network as this device. Momiji then connects to them through PlayStation Network, like the official Remote Play app, and wakes them up from rest mode.</string>
++    <string name="internet_play_how">The consoles of your PSN account show up on the main screen when they aren\'t on the same network as this device. Dock Play then connects to them through PlayStation Network, like the official Remote Play app, and wakes them up from rest mode.</string>
+     <string name="internet_play_console_title">On your console</string>
+     <string name="internet_play_console">Turn on Remote Play. For rest mode, also turn on \"Stay connected to the internet\" and \"Enable turning on PS5 from network\" in the power saving settings. A PS4 can only be reached if it is the primary PS4 of your account.</string>
+     <string name="internet_play_router_title">Your home router</string>
+@@ -315,7 +315,7 @@
+     <string name="preferences_motion_enabled_title">Motion</string>
+     <string name="preferences_motion_enabled_summary">Use the controller\'s motion sensors (DualSense, DualShock 4), or else the device\'s, for controller motion</string>
+     <string name="preferences_home_screen_title">Start with the Device</string>
+-    <string name="preferences_home_screen_summary">Offer Momiji as the home screen, so a TV box starts right into it</string>
++    <string name="preferences_home_screen_summary">Offer Dock Play as the home screen, so a TV box starts right into it</string>
+     <string name="action_android_settings">Android Settings</string>
+     <string name="preferences_dualsense_enabled_title">DualSense Features (PS5)</string>
+     <string name="preferences_dualsense_enabled_summary">Adaptive triggers, lightbar and haptics, which are played as vibration. Adaptive triggers need a DualSense and access to its HID device</string>
+@@ -330,8 +330,8 @@
+     <string name="issues_url" translatable="false">https://github.com/yazanj082/momiji/issues</string>
+     <string name="preferences_about_feedback_title">Send feedback</string>
+     <string name="preferences_about_feedback_summary">Report a problem or suggest an idea by email</string>
+-    <string name="feedback_subject">Momiji %s feedback</string>
+-    <string name="feedback_body">\n\n\n---\nMomiji %1$s (%2$s)\nDevice: %3$s\nAndroid %4$s (API %5$d)</string>
++    <string name="feedback_subject">Dock Play %s feedback</string>
++    <string name="feedback_body">\n\n\n---\nDock Play %1$s (%2$s)\nDevice: %3$s\nAndroid %4$s (API %5$d)</string>
+     <string name="feedback_no_email_app">Send your feedback by email to %1$s, or open an issue at %2$s. Thank you!</string>
+     <string name="rest_mode_running">Putting %s in rest mode…</string>
+     <string name="rest_mode_done">%s is going into rest mode</string>
+@@ -356,27 +356,27 @@
+     <string name="second_screen_options" translatable="false">Options</string>
+     <string name="action_save">Save</string>
+     <string name="rename_console_title">Rename console</string>
+-    <string name="rename_console_hint">Name in Momiji and its shortcuts</string>
++    <string name="rename_console_hint">Name in Dock Play and its shortcuts</string>
+     <string name="rename_console_reset">Use %s</string>
+     <string name="session_logs_empty_info">No Session Logs recorded.</string>
+     <string name="registered_hosts_empty_info">No Consoles registered.</string>
+     <string name="display_hosts_empty_title">No consoles yet</string>
+     <string name="display_hosts_empty_discovery_off_info">Search your network to find your console, or add one yourself.</string>
+     <string name="display_hosts_empty_discovery_on_info">Searching your network… Your console needs to be on or in rest mode, on the same network.</string>
+-    <string name="display_hosts_empty_vpn_info">A VPN is on, which can hide consoles on your home network. Turn it off, or allow local network (LAN) connections in the VPN app.</string>
+-    <string name="support_info">Momiji is free and open source. If you enjoy it, you can support its development.</string>
++    <string name="display_hosts_empty_vpn_info">A VPN is on, so your PS5 may not show up by itself. Add it by its Tailscale address.</string>
++    <string name="support_info">Dock Play is free and open source. If you enjoy it, you can support its development.</string>
+     <string name="support_prompt_title">Thanks for playing</string>
+-    <string name="support_prompt_text">You\'ve played over 10 hours with Momiji. It\'s free, has no ads, and is made by one developer.</string>
++    <string name="support_prompt_text">You\'ve played over 10 hours with Dock Play. It\'s free, has no ads, and is made by one developer.</string>
+     <string name="support_prompt_dismiss">Close</string>
+-    <string name="action_support">Support Momiji</string>
+-    <string name="support_url" translatable="false">https://github.com/yazanj082/momiji#support</string>
++    <string name="action_support">Support Dock Play</string>
++    <string name="support_url" translatable="false"></string>
+     <string name="source_url" translatable="false">https://github.com/yazanj082/momiji</string>
+     <string name="preferences_category_title_about">About</string>
+     <string name="preferences_about_version">Version %s · Free and open source under the AGPL-3.0 license</string>
+-    <string name="preferences_about_source_title">Source code</string>
++    <string name="preferences_about_source_title">Based on Momiji</string>
+     <string name="preferences_about_source_summary" translatable="false">github.com/yazanj082/momiji</string>
+     <string name="preferences_about_credits_title">Based on Chiaki</string>
+-    <string name="preferences_about_credits_summary">Built on Chiaki by Florian Märkl, chiaki-ng by Street Pea and the Android version by SalamiTheMan, with all their contributors. Momiji is not affiliated with Sony Interactive Entertainment.</string>
++    <string name="preferences_about_credits_summary">Dock Play is a modified version of Momiji by Yazan Jarrar, licensed under the AGPL-3.0. Momiji is built on Chiaki by Florian Märkl, chiaki-ng by Street Pea and the Android version by SalamiTheMan, with all their contributors. Not affiliated with Sony Interactive Entertainment or Tailscale.</string>
+ 
+     <!-- Don't localize these -->
+     <string name="preferences_discovery_enabled_key" translatable="false">discovery_enabled</string>
+@@ -402,15 +402,15 @@
+     <string name="help_title_console_busy">The console is busy</string>
+     <string name="help_title_couldnt_connect">Couldn\'t connect</string>
+     <string name="help_title_stream_ended">The stream ended</string>
+-    <string name="help_unreachable">Momiji couldn\'t reach the console. Check that it is on or in rest mode, on the same network as this device, and that no VPN is on.</string>
++    <string name="help_unreachable">Dock Play couldn\'t reach the console. Check that it is on and jailbroken, that the Tailscale payload is running on it, and that Tailscale is connected on this phone. If you are on work Wi-Fi, also try mobile data.</string>
+     <string name="help_rp_in_use">Remote Play is in use on the console, from another device or a session that hasn\'t finished closing. End the other session or wait a moment, then reconnect.</string>
+     <string name="help_rp_crash">Remote Play stopped working on the console. Restart the console, then reconnect.</string>
+-    <string name="help_rp_version">The console\'s Remote Play version isn\'t one Momiji knows. Update the console\'s system software, then reconnect.</string>
++    <string name="help_rp_version">The console\'s Remote Play version isn\'t one Dock Play knows. Update the console\'s system software, then reconnect.</string>
+     <string name="help_refused">The console turned the connection down. Check that Remote Play is on. A console that is just waking up can need a few more seconds.</string>
+     <string name="help_not_allowed">Remote Play isn\'t allowed for the account the console was registered with. On the console, turn on Remote Play while signed in to that account, or register again with the account you play on: Change PSN account, in the console\'s menu.</string>
+     <string name="help_register_again">The console doesn\'t accept this registration anymore. Register it again: Change PSN account, in the console\'s menu.</string>
+     <string name="help_request_unknown">The console didn\'t accept the connection. Check that Remote Play is on and that the console\'s system software is up to date, then reconnect.</string>
+-    <string name="help_network">The connection to the console broke off while starting. Check that this device and the console are on the same network, that no VPN is on, and that the Wi-Fi isn\'t a guest network that keeps devices apart.</string>
++    <string name="help_network">The connection broke off while starting. Check that Tailscale is connected on this phone and running on the PS5. The Wi-Fi here may also block it, so try mobile data.</string>
+     <string name="help_weak_network">The stream couldn\'t keep up, probably because the network is too weak. Move closer to the router, use 5 GHz Wi-Fi or a cable for the console, or choose Smooth quality.</string>
+     <string name="help_console_ended">The console ended the stream. It may have gone into rest mode or been turned off, or someone else used it.</string>
+     <string name="help_psn_regist">Your console didn\'t accept the connection through PlayStation Network. Check that the console is signed in to PlayStation Network with the account you signed in with here, and that Remote Play is on.</string>
+@@ -420,10 +420,10 @@
+     <string name="help_not_found_action">Console not found?</string>
+     <string name="help_not_found_on">Turn the console on, or put it in rest mode with \"Stay connected to the internet\" on.</string>
+     <string name="help_not_found_network">Connect this device to the same network as the console. Guest Wi-Fi networks often keep devices apart.</string>
+-    <string name="help_not_found_vpn">Turn off any VPN on this device, or allow local network connections in it.</string>
++    <string name="help_not_found_vpn">Tailscale is on? Then the PS5 won\'t show up by itself. Add it by its Tailscale address.</string>
+     <string name="help_not_found_remote_play">Turn on Remote Play on the console: on a PS5 in Settings > System > Remote Play, on a PS4 in Settings > Remote Play Connection Settings.</string>
+     <string name="help_not_found_ip">Still not found? Add the console by its IP address, which it shows in Settings > Network > Connection Status.</string>
+-    <string name="help_not_found_away">Away from home? Sign in to PlayStation Network in Settings > Play away from home.</string>
++    <string name="help_not_found_away">Away from home? Tap + and choose Set up Tailscale.</string>
+ 
+     <!-- On-screen controls layouts and their editor -->
+     <string name="preferences_controls_title">On-screen controls layout</string>
+@@ -482,4 +482,20 @@
+     <string name="custom_button_turbo_rate">%1$d times a second</string>
+     <string name="custom_button_label">Text on the button (optional)</string>
+     <string name="custom_button_label_hint">Without a text, it shows what it presses.</string>
++
++    <!-- Tailscale -->
++    <string name="tailscale_setup_title">Set up Tailscale</string>
++    <string name="tailscale_setup_summary">Play from work or anywhere else</string>
++    <string name="tailscale_setup_text">1. Send the Tailscale payload to your jailbroken PS5.\n\n2. Open http://PS5-ADDRESS:8090 in your browser at home, using your PS5\'s home IP address, and log in to Tailscale there.\n\n3. Install Tailscale on this phone, log in to the same account and connect.\n\n4. Tap Add PS5 and enter the PS5\'s Tailscale address. It starts with 100.\n\nLink the PS5 while you are at home. Away from home, it has to stay on, because Tailscale can\'t wake it from rest mode.</string>
++    <string name="tailscale_open">Open Tailscale</string>
++    <string name="tailscale_add_ps5">Add PS5</string>
++    <string name="tailscale_off_title">Tailscale is off</string>
++    <string name="tailscale_off_text">This PS5 is added by its Tailscale address, so it can only be reached while Tailscale is connected on this phone.</string>
++    <string name="tailscale_connect_anyway">Try anyway</string>
++
++    <!-- PC -->
++    <string name="pc_title">My PC</string>
++    <string name="pc_summary">Play your PC too, next to your PS5</string>
++    <string name="pc_text">Your PC streams through Moonlight, a free app that Dock Play opens for you.\n\n1. On the PC, install Sunshine and Tailscale.\n\n2. On this phone, install Moonlight. Add the PC there by its Tailscale address and enter the code it shows in Sunshine.\n\nBoth at once: start your PS5 here, then go to the home screen. The PS5 keeps playing in a small window while you open Moonlight.</string>
++    <string name="pc_open">Open Moonlight</string>
+ </resources>
+diff --git a/android/app/src/main/res/xml/preferences.xml b/android/app/src/main/res/xml/preferences.xml
+index 23b1f4f..cf1e549 100644
+--- a/android/app/src/main/res/xml/preferences.xml
++++ b/android/app/src/main/res/xml/preferences.xml
+@@ -214,7 +214,8 @@
+             app:key="about_feedback"
+             app:title="@string/preferences_about_feedback_title"
+             app:summary="@string/preferences_about_feedback_summary"
+-            app:icon="@drawable/ic_feedback" />
++            app:icon="@drawable/ic_feedback"
++            app:isPreferenceVisible="false" />
+ 
+         <Preference
+             app:key="about_source"
