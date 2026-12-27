@@ -42,6 +42,8 @@ jobs:
           git checkout "$BASE_COMMIT"
           git submodule update --init --recursive third-party
           git apply ../dockplay-windows/dock-play-windows.patch
+          sed -i "s#build: 0 // DOCKPLAY_BUILD#build: $GITHUB_RUN_NUMBER#" gui/src/qml/MainView.qml
+          grep -n "property int build: $GITHUB_RUN_NUMBER" gui/src/qml/MainView.qml
           pip install protobuf
       - name: Test pairing against a fake PS5
         run: |

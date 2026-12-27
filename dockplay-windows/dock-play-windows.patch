@@ -6360,7 +6360,7 @@ index 141eacc..ac62f88 100644
  
      function showRemindDialog(title, text, remotePlay, callback) {
 diff --git a/gui/src/qml/MainView.qml b/gui/src/qml/MainView.qml
-index bbb4af3..246d580 100644
+index bbb4af3..072c88a 100644
 --- a/gui/src/qml/MainView.qml
 +++ b/gui/src/qml/MainView.qml
 @@ -10,19 +10,6 @@ Pane {
@@ -6383,7 +6383,120 @@ index bbb4af3..246d580 100644
      }
      Keys.onUpPressed: {
          if(hostsView.currentItem && hostsView.currentItem.visible)
-@@ -415,7 +402,7 @@ Pane {
+@@ -99,7 +86,8 @@ Pane {
+ 
+             Button {
+                 Layout.fillHeight: true
+-                Layout.preferredWidth: 350
++                Layout.preferredWidth: 300
++                Layout.minimumWidth: 290
+                 flat: true
+                 text: "Create Steam Shortcut"
+                 focusPolicy: Qt.NoFocus
+@@ -131,18 +119,12 @@ Pane {
+                 visible: Chiaki.settings.psnAuthToken
+             }
+ 
+-            Button {
+-                Layout.fillHeight: true
+-                Layout.preferredWidth: 400
+-                flat: true
+-                focusPolicy: Qt.NoFocus
+-                Material.roundedScale: Material.SmallScale
+-                visible: !Chiaki.settings.psnAuthToken
+-            }
++            Item { Layout.fillWidth: true }
+ 
+             Button {
+                 Layout.fillHeight: true
+-                Layout.preferredWidth: 300
++                Layout.preferredWidth: 280
++                Layout.minimumWidth: 260
+                 flat: true
+                 text: "Add Manual Host"
+                 focusPolicy: Qt.NoFocus
+@@ -184,7 +166,7 @@ Pane {
+             left: parent.left
+             right: parent.right
+             bottom: parent.bottom
+-            bottomMargin: 50
++            bottomMargin: 110
+         }
+         clip: true
+         model: Chiaki.hosts
+@@ -246,7 +228,7 @@ Pane {
+                     topMargin: 10
+                     bottomMargin: 10
+                 }
+-                spacing: 50
++                spacing: consolePane.width < 1200 ? 20 : 50
+ 
+                 Image {
+                     Layout.fillHeight: true
+@@ -258,6 +240,10 @@ Pane {
+ 
+                 Label {
+                     Layout.alignment: Qt.AlignLeft | Qt.AlignVCenter
++                    Layout.fillWidth: true
++                    Layout.minimumWidth: 0
++                    elide: Text.ElideRight
++                    clip: true
+                     text: {
+                         let t = "";
+                         if (modelData.name)
+@@ -292,6 +278,10 @@ Pane {
+ 
+                 Label {
+                     Layout.alignment: Qt.AlignLeft | Qt.AlignVCenter
++                    Layout.fillWidth: true
++                    Layout.minimumWidth: 0
++                    elide: Text.ElideRight
++                    clip: true
+                     text: {
+                         let t = "";
+                         if(modelData.duid)
+@@ -409,18 +399,55 @@ Pane {
+         Material.background: Material.accent
+     }
+ 
++    Button {
++        id: updateButton
++        property int build: 0 // DOCKPLAY_BUILD
++        property string url: ""
++        anchors {
++            horizontalCenter: parent.horizontalCenter
++            bottom: parent.bottom
++            margins: 20
++        }
++        visible: url
++        highlighted: true
++        focusPolicy: Qt.NoFocus
++        text: qsTr("Update Dock Play")
++        onClicked: root.showConfirmDialog(qsTr("Update Dock Play"), qsTr("Your browser downloads the new version. Close Dock Play, then open the downloaded file.\nYour PS5 stays paired."), () => Qt.openUrlExternally(url))
++        Component.onCompleted: {
++            if (!build)
++                return;
++            const request = new XMLHttpRequest();
++            request.onreadystatechange = function() {
++                if (request.readyState !== XMLHttpRequest.DONE || request.status !== 200)
++                    return;
++                let newest = build;
++                for (const release of JSON.parse(request.responseText)) {
++                    const match = /^dock-play-windows-([0-9]+)$/.exec(release.tag_name);
++                    if (match && Number(match[1]) > newest && release.assets.length) {
++                        newest = Number(match[1]);
++                        updateButton.url = "https://github.com/noacessonlyme-del/noacessonlyme-del.github.io/releases/download/" + release.tag_name + "/DockPlay-Windows-Setup.exe";
++                    }
++                }
++            };
++            request.open("GET", "https://api.github.com/repos/noacessonlyme-del/noacessonlyme-del.github.io/releases?per_page=30");
++            request.send();
++        }
++    }
++
+     Label {
+         anchors {
+             right: parent.right
              bottom: parent.bottom
              margins: 20
          }
@@ -6392,8 +6505,98 @@ index bbb4af3..246d580 100644
      }
  
      Image {
+         id: logoImage
+         anchors.centerIn: parent
++        // Not behind the text of the consoles
++        visible: hostsView.count === 0
+         source: "qrc:/icons/chiaking-logo-white.svg"
+         sourceSize: Qt.size(Math.min(parent.width, parent.height) / 2, Math.min(parent.width, parent.height) / 2)
+ 
+diff --git a/gui/src/qml/ManualHostDialog.qml b/gui/src/qml/ManualHostDialog.qml
+index fb25dae..11fda5a 100644
+--- a/gui/src/qml/ManualHostDialog.qml
++++ b/gui/src/qml/ManualHostDialog.qml
+@@ -16,13 +16,18 @@ DialogView {
+         close();
+     }
+ 
+-    Item {
++    Flickable {
++        id: formFlick
++        clip: true
++        contentHeight: formGrid.height + 40
++        contentWidth: width
++        boundsBehavior: Flickable.StopAtBounds
++        ScrollBar.vertical: ScrollBar { policy: formFlick.contentHeight > formFlick.height ? ScrollBar.AlwaysOn : ScrollBar.AsNeeded }
++
+         GridLayout {
+-            anchors {
+-                top: parent.top
+-                horizontalCenter: parent.horizontalCenter
+-                topMargin: 20
+-            }
++            id: formGrid
++            y: 20
++            x: Math.max(20, (formFlick.width - width) / 2)
+             columns: 2
+             rowSpacing: 20
+             columnSpacing: 20
+diff --git a/gui/src/qml/PSNLoginDialog.qml b/gui/src/qml/PSNLoginDialog.qml
+index 50a7000..48df305 100644
+--- a/gui/src/qml/PSNLoginDialog.qml
++++ b/gui/src/qml/PSNLoginDialog.qml
+@@ -25,6 +25,8 @@ DialogView {
+     StackView.onActivated: {
+         if(login)
+         {
++            if(!webView.web)
++                return;
+             nativeLoginForm.visible = true;
+             nativeLoginForm.forceActiveFocus(Qt.TabFocusReason);
+             if(Qt.platform.os == "linux" || Qt.platform.os == "osx")
+@@ -32,6 +34,8 @@ DialogView {
+         }
+         else
+         {
++            nativeLoginForm.visible = false;
++            loginForm.visible = false;
+             accountForm.visible = true
+             usernameField.forceActiveFocus(Qt.TabFocusReason)
+             usernameField.readOnly = false;
+@@ -233,6 +237,8 @@ DialogView {
+                     rightMargin: 10
+                 }
+                 Component.onCompleted: {
++                    if(!dialog.login)
++                        return;
+                     try {
+                         web = Qt.createQmlObject("
+                         import QtWebEngine
+@@ -279,6 +285,8 @@ DialogView {
+             anchors {
+                 top: parent.top
+                 horizontalCenter: parent.horizontalCenter
++                // Room for the button next to the field
++                horizontalCenterOffset: -90
+                 topMargin: 50
+             }
+             visible: false
+@@ -380,8 +388,11 @@ DialogView {
+             Label {
+                 id: formLabel
+                 Layout.alignment: Qt.AlignCenter
+-                Layout.bottomMargin: 50
+-                text: qsTr("This requires your PSN privacy settings to allow anyone to find you in your search")
++                Layout.bottomMargin: 30
++                Layout.maximumWidth: dialog.width - 80
++                wrapMode: Text.Wrap
++                horizontalAlignment: Text.AlignHCenter
++                text: qsTr("Look up your Account ID by your PSN username. This only works if your PSN privacy settings let anyone find you in search.")
+             }
+ 
+             C.TextField {
 diff --git a/gui/src/qml/RegistDialog.qml b/gui/src/qml/RegistDialog.qml
-index b67fede..c4b43d7 100644
+index b67fede..051092e 100644
 --- a/gui/src/qml/RegistDialog.qml
 +++ b/gui/src/qml/RegistDialog.qml
 @@ -10,6 +10,37 @@ import "controls" as C
@@ -6434,7 +6637,32 @@ index b67fede..c4b43d7 100644
      title: qsTr("Register Console")
      buttonText: qsTr("Register")
      buttonEnabled: hostField.text.trim() && pin.acceptableInput && cpin.acceptableInput && (!onlineId.visible || onlineId.text.trim()) && (!accountId.visible || accountId.text.trim())
-@@ -54,6 +85,33 @@ DialogView {
+@@ -31,13 +62,18 @@ DialogView {
+         }
+     }
+ 
+-    Item {
++    Flickable {
++        id: formFlick
++        clip: true
++        contentHeight: formGrid.height + 40
++        contentWidth: width
++        boundsBehavior: Flickable.StopAtBounds
++        ScrollBar.vertical: ScrollBar { policy: formFlick.contentHeight > formFlick.height ? ScrollBar.AlwaysOn : ScrollBar.AsNeeded }
++
+         GridLayout {
+-            anchors {
+-                top: parent.top
+-                horizontalCenter: parent.horizontalCenter
+-                topMargin: 20
+-            }
++            id: formGrid
++            y: 20
++            x: Math.max(20, (formFlick.width - width) / 2)
+             columns: 2
+             rowSpacing: 10
+             columnSpacing: 20
+@@ -54,6 +90,33 @@ DialogView {
                  firstInFocusChain: true
              }
  
@@ -6458,7 +6686,7 @@ index b67fede..c4b43d7 100644
 +
 +                Label {
 +                    id: pairInfo
-+                    Layout.preferredWidth: 640
++                    Layout.preferredWidth: Math.min(640, formFlick.width - 300)
 +                    wrapMode: Text.Wrap
 +                    font.pixelSize: 16
 +                    text: qsTr("No PSN sign-in needed. Turn the PS5 on, jailbreak it, log in to your profile and start the ELF loader. Dock Play then fills in everything below.")
