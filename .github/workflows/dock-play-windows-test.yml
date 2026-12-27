@@ -1,0 +1,52 @@
+name: Test Dock Play for Windows
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/dock-play-windows-test.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    env: { GH_TOKEN: '${{ github.token }}' }
+    steps:
+      - name: Install the newest release
+        run: |
+          $tag = (gh release list -R $env:GITHUB_REPOSITORY --json tagName --jq '.[].tagName' | Where-Object { $_ -like 'dock-play-windows-*' } | Select-Object -First 1)
+          echo "testing $tag"
+          gh release download $tag -R $env:GITHUB_REPOSITORY
+          Start-Process -Wait .\DockPlay-Windows-Setup.exe -ArgumentList '/VERYSILENT','/CURRENTUSER',"/DIR=$PWD\app",'/LOG=setup.log'
+          (Get-ChildItem app).Count
+          gh release download -R pal1000/mesa-dist-win --pattern 'mesa3d-*-release-msvc.7z'
+          7z x -y (Get-Item mesa3d-*.7z) -omesa x64 | Select-Object -Last 3
+          Copy-Item mesa\x64\*.dll app\
+      - name: Run and take screenshots
+        run: |
+          $env:GALLIUM_DRIVER = 'llvmpipe'
+          $env:QT_FORCE_STDERR_LOGGING = '1'
+          $env:QT_ASSUME_STDERR_HAS_CONSOLE = '1'
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Shot($name) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $i = New-Object Drawing.Bitmap $b.Width, $b.Height
+            [Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size)
+            $i2 = New-Object Drawing.Bitmap $i, 960, ([int](960 * $b.Height / $b.Width))
+            $m = New-Object IO.MemoryStream
+            $i2.Save($m, [Drawing.Imaging.ImageFormat]::Jpeg)
+            echo "SHOT-$name"
+            [Convert]::ToBase64String($m.ToArray()) -split '(.{1000})' | Where-Object { $_ } | ForEach-Object { "B64:$_" }
+            echo "END-$name"
+          }
+          $p = Start-Process -PassThru -WorkingDirectory app app\chiaki.exe -ArgumentList '--opengl' -RedirectStandardError err.txt -RedirectStandardOutput out.txt
+          Start-Sleep 25
+          $p.Refresh()
+          if ($p.HasExited) { 'exited with 0x{0:X8}' -f $p.ExitCode } else { "still running, window title: $($p.MainWindowTitle)" }
+          Shot 'main'
+          echo '--- stderr'; Get-Content err.txt -TotalCount 80
+          echo '--- stdout'; Get-Content out.txt -TotalCount 40
+          Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='Application Error'} -MaxEvents 2 -ErrorAction SilentlyContinue | ForEach-Object { $_.Message }
+          exit 0
