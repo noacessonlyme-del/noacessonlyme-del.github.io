@@ -23,10 +23,13 @@ jobs:
           (Get-ChildItem app).Count
           gh release download -R pal1000/mesa-dist-win --pattern 'mesa3d-*-release-msvc.7z'
           7z x -y (Get-Item mesa3d-*.7z) -omesa x64 | Select-Object -Last 3
+          Get-ChildItem mesa\x64\*.dll | ForEach-Object { echo "$($_.Name) $($_.Length)" }
           Copy-Item mesa\x64\*.dll app\
+          Copy-Item mesa\x64\opengl32.dll app\opengl32sw.dll
       - name: Run and take screenshots
         run: |
           $env:GALLIUM_DRIVER = 'llvmpipe'
+          $env:QT_OPENGL = 'software'
           $env:QT_FORCE_STDERR_LOGGING = '1'
           $env:QT_ASSUME_STDERR_HAS_CONSOLE = '1'
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -46,6 +49,13 @@ jobs:
           $p.Refresh()
           if ($p.HasExited) { 'exited with 0x{0:X8}' -f $p.ExitCode } else { "still running, window title: $($p.MainWindowTitle)" }
           Shot 'main'
+          if (-not $p.HasExited) {
+            Add-Type 'using System; using System.Runtime.InteropServices; public class W { [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, IntPtr e); }'
+            [W]::ShowWindow($p.MainWindowHandle, 3) | Out-Null
+            [W]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+            Start-Sleep 3
+            Shot 'max'
+          }
           echo '--- stderr'; Get-Content err.txt -TotalCount 80
           echo '--- stdout'; Get-Content out.txt -TotalCount 40
           Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='Application Error'} -MaxEvents 2 -ErrorAction SilentlyContinue | ForEach-Object { $_.Message }
