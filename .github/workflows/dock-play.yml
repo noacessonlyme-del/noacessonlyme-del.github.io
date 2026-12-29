@@ -55,6 +55,8 @@ jobs:
       - name: Publish the APK
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
-          cp src/android/app/build/outputs/apk/fdroid/release/*.apk DockPlay.apk
-          gh release create "dock-play-$GITHUB_RUN_NUMBER" DockPlay.apk --target "$GITHUB_SHA" --latest \
-            --title "Dock Play build $GITHUB_RUN_NUMBER" --notes "Download DockPlay.apk on your Android phone and open it."
+          V=$(grep -oP 'versionCode \K[0-9]+' src/android/app/build.gradle)
+          APK="DockPlay-V$V-update.apk"
+          cp src/android/app/build/outputs/apk/fdroid/release/*.apk "$APK"
+          gh release create "dock-play-$GITHUB_RUN_NUMBER" "$APK" --target "$GITHUB_SHA" --latest \
+            --title "Dock Play V$V" --notes "Download $APK on your Android phone and open it."

@@ -1,5 +1,5 @@
 diff --git a/android/app/build.gradle b/android/app/build.gradle
-index 266363e..aba0081 100644
+index 266363ea5158da8f3005e516797f5f998165075c..3e1b4945ebadd92897ed7660490fedb279b00cac 100644
 --- a/android/app/build.gradle
 +++ b/android/app/build.gradle
 @@ -26,11 +26,11 @@ android {
@@ -13,13 +13,13 @@ index 266363e..aba0081 100644
          targetSdk 36
 -        versionCode 33
 -        versionName "1.2.1"
-+        versionCode 2
-+        versionName "1.1.0"
++        versionCode 3
++        versionName "3.0"
          externalNativeBuild {
              cmake {
                  // Reproducible builds: no build machine paths in the native code (e.g. from __FILE__),
 diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
-index 76217e8..a7374d9 100644
+index 76217e83bc1850e93018601e3212207a3494baf8..a7374d96a57a3b3814f22503720fa03b75f3699f 100644
 --- a/android/app/src/main/AndroidManifest.xml
 +++ b/android/app/src/main/AndroidManifest.xml
 @@ -17,6 +17,10 @@
@@ -623,9 +623,166 @@ AqyPW_
 literal 0
 HcmV?d00001
 
+diff --git a/android/app/src/main/cpp/audio-gain.hpp b/android/app/src/main/cpp/audio-gain.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..7c72e83c4c02cbad81ee683a8472e022b6f5a840
+--- /dev/null
++++ b/android/app/src/main/cpp/audio-gain.hpp
+@@ -0,0 +1,36 @@
++// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
++
++#ifndef CHIAKI_JNI_AUDIO_GAIN_H
++#define CHIAKI_JNI_AUDIO_GAIN_H
++
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++
++/**
++ * Changes the volume of interleaved samples in place, moving from one gain to the other over the
++ * buffer, so that a change doesn't click. Above the knee, loud parts are squeezed below full scale
++ * instead of being cut off, which would crackle.
++ */
++static inline void audio_apply_gain(int16_t *samples, size_t frames, size_t channels, float from, float to)
++{
++	if(from == 1.0f && to == 1.0f)
++		return;
++	const float knee = 0.8f;
++	for(size_t i=0; i<frames; i++)
++	{
++		float gain = from + (to - from) * static_cast<float>(i + 1) / static_cast<float>(frames);
++		for(size_t c=0; c<channels; c++)
++		{
++			int16_t *sample = samples + i * channels + c;
++			float v = static_cast<float>(*sample) / 32768.0f * gain;
++			float a = std::fabs(v);
++			if(gain > 1.0f && a > knee)
++				v = std::copysign(knee + (1.0f - knee) * std::tanh((a - knee) / (1.0f - knee)), v);
++			float out = v * 32767.0f;
++			*sample = static_cast<int16_t>(out > 32767.0f ? 32767.0f : out < -32768.0f ? -32768.0f : out);
++		}
++	}
++}
++
++#endif
+diff --git a/android/app/src/main/cpp/audio-output.cpp b/android/app/src/main/cpp/audio-output.cpp
+index ced213c2c8e45c30bd10e9108e3417d429517a82..228f1d81a05915b68d8ab81ff864bc7f7acdbc41 100644
+--- a/android/app/src/main/cpp/audio-output.cpp
++++ b/android/app/src/main/cpp/audio-output.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include "audio-output.h"
+ 
++#include "audio-gain.hpp"
+ #include "circular-buf.hpp"
+ 
+ #include <chiaki/log.h>
+@@ -57,6 +58,10 @@ struct AudioOutput
+ 	// Picked by the app, e.g. HDMI instead of a controller's headphone jack, see android_chiaki_audio_output_set_device()
+ 	int32_t device_id = oboe::kUnspecified;
+ 	std::mutex stream_mutex;
++	// The volume picked in the app, 1 is unchanged
++	std::atomic<float> gain{1.0f};
++	// Where the last buffer ended. Only the stream's callback uses this.
++	float current_gain = 1.0f;
+ 	// Oboe's error thread might still use a replaced stream, so they are only deleted with the AudioOutput
+ 	std::vector<oboe::ManagedStream> old_streams;
+ 
+@@ -99,6 +104,20 @@ static void open_stream(AudioOutput *ao)
+ 		builder.setAudioApi(oboe::AudioApi::OpenSLES);
+ 
+ 	auto result = builder.openManagedStream(ao->stream);
++	if(result != oboe::Result::OK && ao->device_id != oboe::kUnspecified)
++	{
++		// Better on another output than no sound at all
++		CHIAKI_LOGW(ao->log, "Audio Output failed on device %d, using the default one: %s", (int)ao->device_id, oboe::convertToText(result));
++		builder.setDeviceId(oboe::kUnspecified);
++		result = builder.openManagedStream(ao->stream);
++	}
++	if(result != oboe::Result::OK && !ao->use_opensl)
++	{
++		CHIAKI_LOGW(ao->log, "Audio Output failed, trying OpenSL ES: %s", oboe::convertToText(result));
++		builder.setDeviceId(oboe::kUnspecified);
++		builder.setAudioApi(oboe::AudioApi::OpenSLES);
++		result = builder.openManagedStream(ao->stream);
++	}
+ 	if(result == oboe::Result::OK)
+ 		CHIAKI_LOGI(ao->log, "Audio Output opened Oboe stream on device %d", (int)ao->stream->getDeviceId());
+ 	else
+@@ -153,6 +172,12 @@ extern "C" void android_chiaki_audio_output_set_device(int32_t device_id, void *
+ 	open_stream(ao);
+ }
+ 
++extern "C" void android_chiaki_audio_output_set_volume(float volume, void *audio_output)
++{
++	auto ao = reinterpret_cast<AudioOutput *>(audio_output);
++	ao->gain.store(std::min(std::max(volume, 0.0f), 3.0f), std::memory_order_relaxed);
++}
++
+ extern "C" void android_chiaki_audio_output_frame(int16_t *buf, size_t samples_count, void *audio_output)
+ {
+ 	auto ao = reinterpret_cast<AudioOutput *>(audio_output);
+@@ -232,6 +257,11 @@ oboe::DataCallbackResult AudioOutputCallback::onAudioReady(oboe::AudioStream *st
+ 		memset(buf + buf_size_delivered, 0, buf_size_requested - buf_size_delivered);
+ 	}
+ 
++	float gain = audio_output->gain.load(std::memory_order_relaxed);
++	audio_apply_gain(static_cast<int16_t *>(audio_data), static_cast<size_t>(num_frames),
++			static_cast<size_t>(stream->getChannelCount()), audio_output->current_gain, gain);
++	audio_output->current_gain = gain;
++
+ 	return oboe::DataCallbackResult::Continue;
+ }
+ 
+diff --git a/android/app/src/main/cpp/audio-output.h b/android/app/src/main/cpp/audio-output.h
+index c53995ee6a086bec232ac36fc36c9404f3fbe0e4..d62d43d58d7dda77984c99d610c4d204af8a83c8 100644
+--- a/android/app/src/main/cpp/audio-output.h
++++ b/android/app/src/main/cpp/audio-output.h
+@@ -17,6 +17,8 @@ void android_chiaki_audio_output_settings(uint32_t channels, uint32_t rate, void
+  * @param device_id AudioDeviceInfo id to play on, 0 for the system's choice
+  */
+ void android_chiaki_audio_output_set_device(int32_t device_id, void *audio_output);
++/** @param volume 1 is unchanged, 0 is silent, up to 3 */
++void android_chiaki_audio_output_set_volume(float volume, void *audio_output);
+ void android_chiaki_audio_output_frame(int16_t *buf, size_t samples_count, void *audio_output);
+ /** How much audio the buffer held at its lowest over the last few seconds, in ms */
+ int32_t android_chiaki_audio_output_buffered_ms(void *audio_output);
+diff --git a/android/app/src/main/cpp/chiaki-jni.c b/android/app/src/main/cpp/chiaki-jni.c
+index e4597a5c12418db975195d8e8c6e311525e4c894..277054388b33ea933f3919193eb3223fce6c8e84 100644
+--- a/android/app/src/main/cpp/chiaki-jni.c
++++ b/android/app/src/main/cpp/chiaki-jni.c
+@@ -726,6 +726,12 @@ JNIEXPORT void JNICALL JNI_FCN(sessionSetAudioDevice)(JNIEnv *env, jobject obj,
+ 	android_chiaki_audio_output_set_device((int32_t)device_id, session->audio_output);
+ }
+ 
++JNIEXPORT void JNICALL JNI_FCN(sessionSetAudioVolume)(JNIEnv *env, jobject obj, jlong ptr, jfloat volume)
++{
++	AndroidChiakiSession *session = (AndroidChiakiSession *)ptr;
++	android_chiaki_audio_output_set_volume((float)volume, session->audio_output);
++}
++
+ JNIEXPORT void JNICALL JNI_FCN(sessionSetHapticsDevice)(JNIEnv *env, jobject obj, jlong ptr, jint device_id)
+ {
+ 	AndroidChiakiSession *session = (AndroidChiakiSession *)ptr;
+diff --git a/android/app/src/main/java/com/metallic/chiaki/common/Preferences.kt b/android/app/src/main/java/com/metallic/chiaki/common/Preferences.kt
+index d5939bb1377ad7b710ee317fa63003e6cdc548e8..bd6d2a4e7a2ebb74ac44562bc50aadad18a47916 100644
+--- a/android/app/src/main/java/com/metallic/chiaki/common/Preferences.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/common/Preferences.kt
+@@ -193,6 +193,11 @@ class Preferences(context: Context)
+ 		get() = sharedPreferences.getBoolean(streamStatsEnabledKey, false)
+ 		set(value) { sharedPreferences.edit().putBoolean(streamStatsEnabledKey, value).apply() }
+ 
++	/** Volume of the game in percent, on top of the phone's own volume. Above 100 makes it louder. */
++	var gameVolume: Int
++		get() = sharedPreferences.getInt("game_volume", 100).coerceIn(0, 300)
++		set(value) { sharedPreferences.edit().putInt("game_volume", value).apply() }
++
+ 	// Last used Fit/Zoom/Stretch mode of the stream, stored as the TransformMode name
+ 	val streamDisplayModeKey get() = "stream_display_mode"
+ 	var streamDisplayMode: String?
 diff --git a/android/app/src/main/java/com/metallic/chiaki/common/Tailscale.kt b/android/app/src/main/java/com/metallic/chiaki/common/Tailscale.kt
 new file mode 100644
-index 0000000..0a06bd3
+index 0000000000000000000000000000000000000000..0a06bd36700868029b3be82d566bba2295e80f25
 --- /dev/null
 +++ b/android/app/src/main/java/com/metallic/chiaki/common/Tailscale.kt
 @@ -0,0 +1,60 @@
@@ -689,8 +846,33 @@ index 0000000..0a06bd3
 +		}
 +	}
 +}
+diff --git a/android/app/src/main/java/com/metallic/chiaki/lib/Chiaki.kt b/android/app/src/main/java/com/metallic/chiaki/lib/Chiaki.kt
+index f489f49050e342dc9e722239615973f42ca9c201..55d7502dd12334f860f7e8535cad0e444095752b 100644
+--- a/android/app/src/main/java/com/metallic/chiaki/lib/Chiaki.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/lib/Chiaki.kt
+@@ -99,6 +99,7 @@ private class ChiakiNative
+ 		@JvmStatic external fun sessionSetControllerState(ptr: Long, controllerState: ControllerState)
+ 		@JvmStatic external fun sessionSetMotion(ptr: Long, gyroX: Float, gyroY: Float, gyroZ: Float, accelX: Float, accelY: Float, accelZ: Float, timestampUs: Int)
+ 		@JvmStatic external fun sessionSetAudioDevice(ptr: Long, deviceId: Int)
++		@JvmStatic external fun sessionSetAudioVolume(ptr: Long, volume: Float)
+ 		@JvmStatic external fun sessionSetHapticsDevice(ptr: Long, deviceId: Int)
+ 		@JvmStatic external fun sessionSetLoginPin(ptr: Long, pin: String)
+ 		@JvmStatic external fun sessionGotoBed(ptr: Long): Int
+@@ -646,6 +647,12 @@ class Session(connectInfo: ConnectInfo, logFile: String?, logVerbose: Boolean,
+ 		withNative { ChiakiNative.sessionSetAudioDevice(it, deviceId) }
+ 	}
+ 
++	/** @param volume 1 is unchanged, 0 is silent, up to 3 */
++	fun setAudioVolume(volume: Float)
++	{
++		withNative { ChiakiNative.sessionSetAudioVolume(it, volume) }
++	}
++
+ 	/**
+ 	 * @param deviceId [android.media.AudioDeviceInfo.getId] of a DualSense's USB audio to play the haptics on, 0 for none
+ 	 */
 diff --git a/android/app/src/main/java/com/metallic/chiaki/main/MainActivity.kt b/android/app/src/main/java/com/metallic/chiaki/main/MainActivity.kt
-index 74b10de..2a6b4f9 100644
+index 74b10de310c69b45b1c46acabeed7a8822a125a0..2a6b4f9e01d4a191e0d8406af5cc8eef947e74f4 100644
 --- a/android/app/src/main/java/com/metallic/chiaki/main/MainActivity.kt
 +++ b/android/app/src/main/java/com/metallic/chiaki/main/MainActivity.kt
 @@ -9,7 +9,6 @@ import android.content.Intent
@@ -823,7 +1005,7 @@ index 74b10de..2a6b4f9 100644
  				it.putExtra(RegistActivity.EXTRA_BROADCAST, false)
 diff --git a/android/app/src/main/java/com/metallic/chiaki/regist/AutoPair.kt b/android/app/src/main/java/com/metallic/chiaki/regist/AutoPair.kt
 new file mode 100644
-index 0000000..d7b484a
+index 0000000000000000000000000000000000000000..d7b484a39b19d1c9b1de4bcc353141e06a93124b
 --- /dev/null
 +++ b/android/app/src/main/java/com/metallic/chiaki/regist/AutoPair.kt
 @@ -0,0 +1,108 @@
@@ -936,7 +1118,7 @@ index 0000000..d7b484a
 +	}
 +}
 diff --git a/android/app/src/main/java/com/metallic/chiaki/regist/RegistActivity.kt b/android/app/src/main/java/com/metallic/chiaki/regist/RegistActivity.kt
-index c9052cf..8cdf5a2 100644
+index c9052cf64e01cde78ba18ef729f546459cf296ce..8cdf5a2c7e4f00a4fb7113b08cbaf6db3c211a12 100644
 --- a/android/app/src/main/java/com/metallic/chiaki/regist/RegistActivity.kt
 +++ b/android/app/src/main/java/com/metallic/chiaki/regist/RegistActivity.kt
 @@ -87,6 +87,7 @@ class RegistActivity: AppCompatActivity(), RevealActivity
@@ -997,8 +1179,135 @@ index c9052cf..8cdf5a2 100644
  	private fun signInForAccountId()
  	{
  		if(!PsnSignIn.browserAvailable(this))
+diff --git a/android/app/src/main/java/com/metallic/chiaki/session/StreamSession.kt b/android/app/src/main/java/com/metallic/chiaki/session/StreamSession.kt
+index 1e155fc2ad57c2f4492d19f53329c5d6b1a6b0dd..04b5cec06ff337dcb8632447d1ec7e88cd8ebced 100644
+--- a/android/app/src/main/java/com/metallic/chiaki/session/StreamSession.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/session/StreamSession.kt
+@@ -173,6 +173,12 @@ class StreamSession(val connectInfo: ConnectInfo, val logManager: LogManager, va
+ 		audioRouting.close()
+ 	}
+ 
++	/** @param percent 100 is unchanged */
++	fun setGameVolume(percent: Int)
++	{
++		session?.setAudioVolume(percent / 100f)
++	}
++
+ 	private fun applyAudioRouting(session: Session)
+ 	{
+ 		session.setAudioDevice(audioRouting.deviceId)
+@@ -241,6 +247,7 @@ class StreamSession(val connectInfo: ConnectInfo, val logManager: LogManager, va
+ 		_state.value = StreamStateConnecting
+ 		session.eventCallback = { eventCallback(session, it) }
+ 		applyAudioRouting(session)
++		session.setAudioVolume(input.preferences.gameVolume / 100f)
+ 		session.start()
+ 		val surface = surface
+ 		if(surface != null)
+diff --git a/android/app/src/main/java/com/metallic/chiaki/stream/StreamActivity.kt b/android/app/src/main/java/com/metallic/chiaki/stream/StreamActivity.kt
+index 5b1820c3bd2f6d3e50a729592fe0e77fe4021123..f7146520ccb221da50aa7eb0e261badd5f5cde39 100644
+--- a/android/app/src/main/java/com/metallic/chiaki/stream/StreamActivity.kt
++++ b/android/app/src/main/java/com/metallic/chiaki/stream/StreamActivity.kt
+@@ -2,6 +2,8 @@
+ 
+ package com.metallic.chiaki.stream
+ 
++import android.media.AudioManager
++import android.widget.SeekBar
+ import android.animation.Animator
+ import android.animation.AnimatorListenerAdapter
+ import android.app.ActivityManager
+@@ -74,6 +76,8 @@ class StreamActivity : AppCompatActivity(), View.OnSystemUiVisibilityChangeListe
+ 	{
+ 		private const val TAG = "StreamActivity"
+ 		private const val HINT_SHORT_MS = 2500L
++		/** Percent per step of the game volume slider */
++		private const val VOLUME_STEP = 10
+ 		private const val HINT_LONG_MS = 4000L
+ 		private const val HINT_FADE_MS = 150L
+ 		const val EXTRA_CONNECT_INFO = "connect_info"
+@@ -152,6 +156,9 @@ class StreamActivity : AppCompatActivity(), View.OnSystemUiVisibilityChangeListe
+ 
+ 
+ 		val preferences = viewModel.preferences
++		// The volume keys change the sound of the game, not the ringtone, also while it is quiet
++		volumeControlStream = AudioManager.STREAM_MUSIC
++		setUpGameVolume(preferences)
+ 		// Without a touchscreen there are no on-screen controls to change
+ 		binding.controlsLayoutButton.isVisible = !preferences.isTv
+ 		TooltipCompat.setTooltipText(binding.controlsLayoutButton, getString(R.string.preferences_controls_title))
+@@ -948,6 +955,56 @@ class StreamActivity : AppCompatActivity(), View.OnSystemUiVisibilityChangeListe
+ 		scheduleHideOverlay()
+ 	}
+ 
++	private fun setUpGameVolume(preferences: Preferences)
++	{
++		fun showValue(percent: Int)
++		{
++			binding.gameVolumeTextView.text = getString(R.string.stream_volume_value, percent)
++		}
++		binding.gameVolumeSeekBar.progress = preferences.gameVolume / VOLUME_STEP
++		showValue(preferences.gameVolume)
++		binding.gameVolumeSeekBar.setOnSeekBarChangeListener(object: SeekBar.OnSeekBarChangeListener
++		{
++			override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean)
++			{
++				if(!fromUser)
++					return
++				val percent = progress * VOLUME_STEP
++				showValue(percent)
++				preferences.gameVolume = percent
++				viewModel.session.setGameVolume(percent)
++				showOverlay()
++			}
++
++			override fun onStartTrackingTouch(seekBar: SeekBar) {}
++
++			override fun onStopTrackingTouch(seekBar: SeekBar)
++			{
++				// Whoever turns up the game wants to hear it
++				if(seekBar.progress > 0 && isPhoneSilent())
++					turnUpPhone()
++			}
++		})
++	}
++
++	private val audioManager get() = getSystemService(AUDIO_SERVICE) as AudioManager
++
++	private fun isPhoneSilent() = !audioManager.isVolumeFixed && audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) == 0
++
++	private fun turnUpPhone()
++	{
++		val volume = maxOf(1, audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) / 3)
++		try
++		{
++			audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, volume, AudioManager.FLAG_SHOW_UI)
++		}
++		catch(e: SecurityException)
++		{
++			// Do Not Disturb doesn't let apps change it
++			showHint(getString(R.string.stream_phone_silent), HINT_LONG_MS)
++		}
++	}
++
+ 	/** A small label that fades in and out by itself, over the stream */
+ 	private fun showHint(text: String, durationMs: Long)
+ 	{
+@@ -1258,7 +1315,11 @@ class StreamActivity : AppCompatActivity(), View.OnSystemUiVisibilityChangeListe
+ 		{
+ 			streamMenuHintShown = true
+ 			// Not a toast: Android cuts those off after two lines
+-			if(isControllerConnected())
++			if(viewModel.preferences.gameVolume == 0)
++				showHint(getString(R.string.stream_game_silent), HINT_LONG_MS)
++			else if(isPhoneSilent())
++				showHint(getString(R.string.stream_phone_silent), HINT_LONG_MS)
++			else if(isControllerConnected())
+ 				showHint(getString(R.string.stream_menu_hint) + "\n" + getString(R.string.stream_overlay_hint), HINT_LONG_MS)
+ 			else
+ 				showHint(getString(R.string.stream_overlay_hint), HINT_SHORT_MS)
 diff --git a/android/app/src/main/res/drawable/ic_launcher_background.xml b/android/app/src/main/res/drawable/ic_launcher_background.xml
-index 1f8a7ee..62f4bca 100644
+index 1f8a7ee03ed60ebc8517f9f5833b4b1d0dc7b5ff..62f4bca78dd4052ee2fcf63ca34d8c4d3c5ba282 100644
 --- a/android/app/src/main/res/drawable/ic_launcher_background.xml
 +++ b/android/app/src/main/res/drawable/ic_launcher_background.xml
 @@ -13,8 +13,8 @@
@@ -1013,7 +1322,7 @@ index 1f8a7ee..62f4bca 100644
          </aapt:attr>
      </path>
 diff --git a/android/app/src/main/res/drawable/ic_launcher_foreground.xml b/android/app/src/main/res/drawable/ic_launcher_foreground.xml
-index 62c49bf..b0967e8 100644
+index 62c49bf98ad71d36dc26fc77fb8c9ba71c3a2ac1..b0967e88bef284c7c62462b0a1a3a3bb0a948d18 100644
 --- a/android/app/src/main/res/drawable/ic_launcher_foreground.xml
 +++ b/android/app/src/main/res/drawable/ic_launcher_foreground.xml
 @@ -5,9 +5,7 @@
@@ -1030,7 +1339,7 @@ index 62c49bf..b0967e8 100644
 +        android:pathData="M34,36 H74 A5,5 0 0 1 79,41 V61 A5,5 0 0 1 74,66 H34 A5,5 0 0 1 29,61 V41 A5,5 0 0 1 34,36 Z M49,43 L49,59 L62,51 Z M40,71 H68 A2.5,2.5 0 0 1 68,76 H40 A2.5,2.5 0 0 1 40,71 Z" />
  </vector>
 diff --git a/android/app/src/main/res/drawable/ic_launcher_monochrome.xml b/android/app/src/main/res/drawable/ic_launcher_monochrome.xml
-index 5b09321..161c7bb 100644
+index 5b09321e09b549fcaa6a4c8721e0657b84717568..161c7bbbfda0354adb04e18668d65a02c28f4f59 100644
 --- a/android/app/src/main/res/drawable/ic_launcher_monochrome.xml
 +++ b/android/app/src/main/res/drawable/ic_launcher_monochrome.xml
 @@ -6,8 +6,6 @@
@@ -1045,7 +1354,7 @@ index 5b09321..161c7bb 100644
 +        android:pathData="M34,36 H74 A5,5 0 0 1 79,41 V61 A5,5 0 0 1 74,66 H34 A5,5 0 0 1 29,61 V41 A5,5 0 0 1 34,36 Z M49,43 L49,59 L62,51 Z M40,71 H68 A2.5,2.5 0 0 1 68,76 H40 A2.5,2.5 0 0 1 40,71 Z" />
  </vector>
 diff --git a/android/app/src/main/res/drawable/ic_logo.xml b/android/app/src/main/res/drawable/ic_logo.xml
-index 3c3f8b4..7c5157d 100644
+index 3c3f8b48a0950eabc516b580a8b1a8485c450ecd..7c5157d06c5da1ebf8729275a2afc0ee9ba8720a 100644
 --- a/android/app/src/main/res/drawable/ic_logo.xml
 +++ b/android/app/src/main/res/drawable/ic_logo.xml
 @@ -8,9 +8,7 @@
@@ -1062,7 +1371,7 @@ index 3c3f8b4..7c5157d 100644
  </vector>
 diff --git a/android/app/src/main/res/drawable/ic_pc.xml b/android/app/src/main/res/drawable/ic_pc.xml
 new file mode 100644
-index 0000000..69ddbb4
+index 0000000000000000000000000000000000000000..69ddbb4ebe82d455ef7bb3a7088ffec0420c6053
 --- /dev/null
 +++ b/android/app/src/main/res/drawable/ic_pc.xml
 @@ -0,0 +1,12 @@
@@ -1079,7 +1388,7 @@ index 0000000..69ddbb4
 +        android:pathData="M4,3H20A2,2 0 0 1 22,5V15A2,2 0 0 1 20,17H14V19H17V21H7V19H10V17H4A2,2 0 0 1 2,15V5A2,2 0 0 1 4,3Z M4,5V15H20V5Z" />
 +</vector>
 diff --git a/android/app/src/main/res/layout/activity_main.xml b/android/app/src/main/res/layout/activity_main.xml
-index 44941f7..7250f3c 100644
+index 44941f7167b9d90f1f454ac26015f1e666770c72..7250f3c3b5e0d8435c6e71892e2c07cf74602528 100644
 --- a/android/app/src/main/res/layout/activity_main.xml
 +++ b/android/app/src/main/res/layout/activity_main.xml
 @@ -109,7 +109,7 @@
@@ -1092,7 +1401,7 @@ index 44941f7..7250f3c 100644
              app:icon="@drawable/ic_web" />
  
 diff --git a/android/app/src/main/res/layout/activity_regist.xml b/android/app/src/main/res/layout/activity_regist.xml
-index aa91e7c..d664ae7 100644
+index aa91e7cdd8a6bd204c7ce818a4f8bd443d4aaebf..d664ae79cbba5fd1a08fbc6a8874a29a88f89933 100644
 --- a/android/app/src/main/res/layout/activity_regist.xml
 +++ b/android/app/src/main/res/layout/activity_regist.xml
 @@ -130,6 +130,45 @@
@@ -1141,8 +1450,58 @@ index aa91e7c..d664ae7 100644
          <!-- 2: the account -->
          <com.google.android.material.card.MaterialCardView
              style="@style/RegistStepCard"
+diff --git a/android/app/src/main/res/layout/activity_stream.xml b/android/app/src/main/res/layout/activity_stream.xml
+index 2f89c01dfe9acf84698a95d653ce4845347e9eda..918ab2a89960c17d67284fe5a94f618e18e23448 100644
+--- a/android/app/src/main/res/layout/activity_stream.xml
++++ b/android/app/src/main/res/layout/activity_stream.xml
+@@ -123,6 +123,45 @@
+             android:clickable="true"
+             android:focusable="false">
+ 
++            <!-- Volume of the game, in steps of 10 %. Above 100 % it gets louder than the console sends it. -->
++            <LinearLayout
++                android:id="@+id/gameVolumeLayout"
++                android:layout_width="0dp"
++                android:layout_height="48dp"
++                android:layout_marginStart="8dp"
++                android:layout_marginEnd="8dp"
++                android:gravity="center_vertical"
++                android:orientation="horizontal"
++                app:layout_constraintStart_toStartOf="parent"
++                app:layout_constraintEnd_toEndOf="parent"
++                app:layout_constraintTop_toTopOf="parent"
++                app:layout_constraintBottom_toTopOf="@id/displayModeToggle">
++
++                <TextView
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:labelFor="@id/gameVolumeSeekBar"
++                    android:text="@string/stream_volume"
++                    android:textColor="@color/stream_text"
++                    android:textSize="14sp" />
++
++                <SeekBar
++                    android:id="@+id/gameVolumeSeekBar"
++                    android:layout_width="0dp"
++                    android:layout_height="48dp"
++                    android:layout_weight="1"
++                    android:contentDescription="@string/stream_volume"
++                    android:max="30" />
++
++                <TextView
++                    android:id="@+id/gameVolumeTextView"
++                    android:layout_width="56dp"
++                    android:layout_height="wrap_content"
++                    android:gravity="end"
++                    android:textColor="@color/stream_text"
++                    android:textSize="14sp" />
++            </LinearLayout>
++
+             <com.google.android.material.switchmaterial.SwitchMaterial
+                 android:id="@+id/onScreenControlsSwitch"
+                 android:layout_width="wrap_content"
 diff --git a/android/app/src/main/res/layout/sheet_add_console.xml b/android/app/src/main/res/layout/sheet_add_console.xml
-index d6b0bb5..115dc1c 100644
+index d6b0bb5ba63107e6f384705074115dac9a934f31..115dc1cef895163194be04323b6d4e4cfda1195f 100644
 --- a/android/app/src/main/res/layout/sheet_add_console.xml
 +++ b/android/app/src/main/res/layout/sheet_add_console.xml
 @@ -51,6 +51,41 @@
@@ -1228,7 +1587,7 @@ index d6b0bb5..115dc1c 100644
 +    </LinearLayout>
  </LinearLayout>
 diff --git a/android/app/src/main/res/menu/main.xml b/android/app/src/main/res/menu/main.xml
-index 964e284..6e298b5 100644
+index 964e284d5f0e666cead9d0a877524762f537048d..6e298b57dfb0c7d6e1630aa4f379d5f6785e6dba 100644
 --- a/android/app/src/main/res/menu/main.xml
 +++ b/android/app/src/main/res/menu/main.xml
 @@ -3,6 +3,12 @@
@@ -1245,7 +1604,7 @@ index 964e284..6e298b5 100644
          android:id="@+id/action_support"
          android:icon="@drawable/ic_favorite"
 diff --git a/android/app/src/main/res/values/colors.xml b/android/app/src/main/res/values/colors.xml
-index b5f086d..0e97e37 100644
+index b5f086d648dfa7c388b448559a6ddb7ddb4e43b6..0e97e37eb30cedf4b9ab381500158870c92dcb30 100644
 --- a/android/app/src/main/res/values/colors.xml
 +++ b/android/app/src/main/res/values/colors.xml
 @@ -1,14 +1,14 @@
@@ -1310,7 +1669,7 @@ index b5f086d..0e97e37 100644
      <!-- Console states -->
      <color name="state_ready">#8BD88F</color>
 diff --git a/android/app/src/main/res/values/strings.xml b/android/app/src/main/res/values/strings.xml
-index 833f153..b13479a 100644
+index 833f1531eeed308cf9508e2c70f531da2a082901..b6da2b476532638179f4fb8166c48e0acb81fd41 100644
 --- a/android/app/src/main/res/values/strings.xml
 +++ b/android/app/src/main/res/values/strings.xml
 @@ -1,5 +1,5 @@
@@ -1320,7 +1679,18 @@ index 833f153..b13479a 100644
      <string name="title_settings">Settings</string>
      <string name="alert_message_standby_wakeup">The console is in rest mode. Wake it up and connect as soon as it\'s ready, instead of connecting right away?</string>
      <string name="alert_message_session_create_error">Failed to create Session: %s</string>
-@@ -64,54 +64,54 @@
+@@ -20,6 +20,10 @@
+     <string name="stream_cant_display">The console doesn\'t allow streaming what it shows right now, the picture comes back when it\'s over</string>
+     <string name="action_stream_menu_resume">Resume</string>
+     <string name="stream_overlay_hint">Double-tap the screen for the on-screen controls and the picture size</string>
++    <string name="stream_volume">Game volume</string>
++    <string name="stream_volume_value">%1$d%%</string>
++    <string name="stream_phone_silent">The volume of your phone is off. Press volume up to hear the game.</string>
++    <string name="stream_game_silent">The game volume is off. Double-tap the picture to turn it up.</string>
+     <string name="stream_stats_toggle">Statistics</string>
+     <string name="stream_on_screen_controls">On-screen controls</string>
+     <string name="action_show_stats">Show statistics</string>
+@@ -64,54 +68,54 @@
      <string name="action_register">Register a console</string>
      <string name="action_register_summary">Link a PS4 or PS5 with the PIN from its Remote Play settings</string>
      <string name="action_add_console">Add console</string>
@@ -1388,7 +1758,7 @@ index 833f153..b13479a 100644
      <string name="internet_play_sign_in_in_app_summary">If the browser shows no leaf button after signing in</string>
      <string name="psn_sign_in_not_finished">Sign in first. Then tap the leaf button on the page that says \"redirect\".</string>
      <string name="psn_sign_in_signing_in">Signing in…</string>
-@@ -120,7 +120,7 @@
+@@ -120,7 +124,7 @@
  
      <!-- Shortcuts, the Quick Settings tile and the widget -->
      <string name="shortcut_play_console">Play %s</string>
@@ -1397,7 +1767,7 @@ index 833f153..b13479a 100644
      <string name="shortcut_pin_failed">The home screen didn\'t take the shortcut</string>
      <string name="action_add_to_home_screen">Add to home screen</string>
      <string name="tile_open">Open</string>
-@@ -131,7 +131,7 @@
+@@ -131,7 +135,7 @@
      <string name="widget_play_description">Plays the console you played last</string>
      <string name="widget_play_subtitle">%s · Tap to play</string>
      <string name="widget_play_none">Tap to open</string>
@@ -1406,7 +1776,7 @@ index 833f153..b13479a 100644
      <string name="tv_program_description">%s · Select to play</string>
      <string name="connect_host_looking">Looking for %s…</string>
      <string name="connect_host_your_console">your console</string>
-@@ -153,7 +153,7 @@
+@@ -153,7 +157,7 @@
      <string name="internet_play_sign_out_confirm">Sign out of PlayStation Network? Playing away from home needs a new sign-in afterwards.</string>
      <string name="internet_play_about">How it works</string>
      <string name="internet_play_how_title">Away from home</string>
@@ -1415,7 +1785,7 @@ index 833f153..b13479a 100644
      <string name="internet_play_console_title">On your console</string>
      <string name="internet_play_console">Turn on Remote Play. For rest mode, also turn on \"Stay connected to the internet\" and \"Enable turning on PS5 from network\" in the power saving settings. A PS4 can only be reached if it is the primary PS4 of your account.</string>
      <string name="internet_play_router_title">Your home router</string>
-@@ -315,7 +315,7 @@
+@@ -315,7 +319,7 @@
      <string name="preferences_motion_enabled_title">Motion</string>
      <string name="preferences_motion_enabled_summary">Use the controller\'s motion sensors (DualSense, DualShock 4), or else the device\'s, for controller motion</string>
      <string name="preferences_home_screen_title">Start with the Device</string>
@@ -1424,7 +1794,7 @@ index 833f153..b13479a 100644
      <string name="action_android_settings">Android Settings</string>
      <string name="preferences_dualsense_enabled_title">DualSense Features (PS5)</string>
      <string name="preferences_dualsense_enabled_summary">Adaptive triggers, lightbar and haptics, which are played as vibration. Adaptive triggers need a DualSense and access to its HID device</string>
-@@ -330,8 +330,8 @@
+@@ -330,8 +334,8 @@
      <string name="issues_url" translatable="false">https://github.com/yazanj082/momiji/issues</string>
      <string name="preferences_about_feedback_title">Send feedback</string>
      <string name="preferences_about_feedback_summary">Report a problem or suggest an idea by email</string>
@@ -1435,7 +1805,7 @@ index 833f153..b13479a 100644
      <string name="feedback_no_email_app">Send your feedback by email to %1$s, or open an issue at %2$s. Thank you!</string>
      <string name="rest_mode_running">Putting %s in rest mode…</string>
      <string name="rest_mode_done">%s is going into rest mode</string>
-@@ -356,27 +356,27 @@
+@@ -356,27 +360,27 @@
      <string name="second_screen_options" translatable="false">Options</string>
      <string name="action_save">Save</string>
      <string name="rename_console_title">Rename console</string>
@@ -1471,7 +1841,7 @@ index 833f153..b13479a 100644
  
      <!-- Don't localize these -->
      <string name="preferences_discovery_enabled_key" translatable="false">discovery_enabled</string>
-@@ -402,15 +402,15 @@
+@@ -402,15 +406,15 @@
      <string name="help_title_console_busy">The console is busy</string>
      <string name="help_title_couldnt_connect">Couldn\'t connect</string>
      <string name="help_title_stream_ended">The stream ended</string>
@@ -1490,7 +1860,7 @@ index 833f153..b13479a 100644
      <string name="help_weak_network">The stream couldn\'t keep up, probably because the network is too weak. Move closer to the router, use 5 GHz Wi-Fi or a cable for the console, or choose Smooth quality.</string>
      <string name="help_console_ended">The console ended the stream. It may have gone into rest mode or been turned off, or someone else used it.</string>
      <string name="help_psn_regist">Your console didn\'t accept the connection through PlayStation Network. Check that the console is signed in to PlayStation Network with the account you signed in with here, and that Remote Play is on.</string>
-@@ -420,10 +420,10 @@
+@@ -420,10 +424,10 @@
      <string name="help_not_found_action">Console not found?</string>
      <string name="help_not_found_on">Turn the console on, or put it in rest mode with \"Stay connected to the internet\" on.</string>
      <string name="help_not_found_network">Connect this device to the same network as the console. Guest Wi-Fi networks often keep devices apart.</string>
@@ -1503,7 +1873,7 @@ index 833f153..b13479a 100644
  
      <!-- On-screen controls layouts and their editor -->
      <string name="preferences_controls_title">On-screen controls layout</string>
-@@ -482,4 +482,32 @@
+@@ -482,4 +486,32 @@
      <string name="custom_button_turbo_rate">%1$d times a second</string>
      <string name="custom_button_label">Text on the button (optional)</string>
      <string name="custom_button_label_hint">Without a text, it shows what it presses.</string>
@@ -1537,7 +1907,7 @@ index 833f153..b13479a 100644
 +    <string name="auto_pair_no_answer">Nothing. The payload may not have started on this firmware.</string>
  </resources>
 diff --git a/android/app/src/main/res/xml/preferences.xml b/android/app/src/main/res/xml/preferences.xml
-index 23b1f4f..cf1e549 100644
+index 23b1f4f00c95ae94a570f2c18395c3ac05a0e9f3..cf1e54906c7bf2fcd6a3a15d77559a6d7a76ad55 100644
 --- a/android/app/src/main/res/xml/preferences.xml
 +++ b/android/app/src/main/res/xml/preferences.xml
 @@ -214,7 +214,8 @@
@@ -1552,7 +1922,7 @@ index 23b1f4f..cf1e549 100644
              app:key="about_source"
 diff --git a/android/app/src/test/java/com/metallic/chiaki/regist/AutoPairTest.kt b/android/app/src/test/java/com/metallic/chiaki/regist/AutoPairTest.kt
 new file mode 100644
-index 0000000..b331a28
+index 0000000000000000000000000000000000000000..b331a28abc3efab6029920bf902e14635362a800
 --- /dev/null
 +++ b/android/app/src/test/java/com/metallic/chiaki/regist/AutoPairTest.kt
 @@ -0,0 +1,30 @@
