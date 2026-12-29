@@ -1,5 +1,5 @@
 diff --git a/gui/CMakeLists.txt b/gui/CMakeLists.txt
-index 7e777e1..4f83429 100755
+index 7e777e1fd63d5e4962c0012b092f5d6136525ed5..4f8342966e49bd93a6835f16fc985ec80bfc1168 100755
 --- a/gui/CMakeLists.txt
 +++ b/gui/CMakeLists.txt
 @@ -7,7 +7,7 @@ if(APPLE)
@@ -1121,7 +1121,7 @@ zzSNicQeWyzeW@??rM}dc`chx&OMR&?^`*Ylm-<p)>Pvm8FZHFq)R+2FU+PPJN&fvm
 D=_?}L
 
 diff --git a/gui/chiaking.rc.in b/gui/chiaking.rc.in
-index 908d938..fe6a3c0 100644
+index 908d93843b214a9b7725a45a2d9207a98d06bb7c..fe6a3c02c6681e8c736bfde887202142e027553d 100644
 --- a/gui/chiaking.rc.in
 +++ b/gui/chiaking.rc.in
 @@ -1,40 +1,40 @@
@@ -1205,9 +1205,51 @@ index 908d938..fe6a3c0 100644
 +END
  IDI_ICON1 ICON DISCARDABLE "chiaking.ico"
 \ No newline at end of file
+diff --git a/gui/include/audiogain.h b/gui/include/audiogain.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..c57ab48349df899be9d3a9c51b2ec78768546f36
+--- /dev/null
++++ b/gui/include/audiogain.h
+@@ -0,0 +1,36 @@
++// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
++
++#ifndef CHIAKI_GUI_AUDIO_GAIN_H
++#define CHIAKI_GUI_AUDIO_GAIN_H
++
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++
++/**
++ * Changes the volume of interleaved samples in place, moving from one gain to the other over the
++ * buffer, so that a change doesn't click. Above the knee, loud parts are squeezed below full scale
++ * instead of being cut off, which would crackle.
++ */
++static inline void audio_apply_gain(int16_t *samples, size_t frames, size_t channels, float from, float to)
++{
++	if(from == 1.0f && to == 1.0f)
++		return;
++	const float knee = 0.8f;
++	for(size_t i=0; i<frames; i++)
++	{
++		float gain = from + (to - from) * static_cast<float>(i + 1) / static_cast<float>(frames);
++		for(size_t c=0; c<channels; c++)
++		{
++			int16_t *sample = samples + i * channels + c;
++			float v = static_cast<float>(*sample) / 32768.0f * gain;
++			float a = std::fabs(v);
++			if(gain > 1.0f && a > knee)
++				v = std::copysign(knee + (1.0f - knee) * std::tanh((a - knee) / (1.0f - knee)), v);
++			float out = v * 32767.0f;
++			*sample = static_cast<int16_t>(out > 32767.0f ? 32767.0f : out < -32768.0f ? -32768.0f : out);
++		}
++	}
++}
++
++#endif
 diff --git a/gui/include/autopair.h b/gui/include/autopair.h
 new file mode 100644
-index 0000000..a4c3528
+index 0000000000000000000000000000000000000000..a4c352839d4a22dac55c1d634aae2fc16c4f6771
 --- /dev/null
 +++ b/gui/include/autopair.h
 @@ -0,0 +1,32 @@
@@ -1244,7 +1286,7 @@ index 0000000..a4c3528
 +        std::function<void(const Result &)> callback, int connect_timeout_ms = 6000, int answer_timeout_ms = 25000);
 +}
 diff --git a/gui/include/qmlbackend.h b/gui/include/qmlbackend.h
-index 0b0f466..e48f933 100644
+index 0b0f466c36f519bfb41476924ff1bad8f0b8a7df..e48f9336968fa477a0683ccfd4cd6f981ef08c50 100644
 --- a/gui/include/qmlbackend.h
 +++ b/gui/include/qmlbackend.h
 @@ -187,6 +187,10 @@ public:
@@ -1259,7 +1301,7 @@ index 0b0f466..e48f933 100644
      Q_INVOKABLE void stopSession(bool sleep);
      Q_INVOKABLE void sessionGoHome();
 diff --git a/gui/res/chiaking-logo-white.svg b/gui/res/chiaking-logo-white.svg
-index be21ba3..94baac1 100644
+index be21ba338f649d99fa984415d83ba2525b258acd..94baac196301e2a8c19a51dcdf83c2eff39d153e 100644
 --- a/gui/res/chiaking-logo-white.svg
 +++ b/gui/res/chiaking-logo-white.svg
 @@ -1,1287 +1 @@
@@ -2552,7 +2594,7 @@ index be21ba3..94baac1 100644
 -</svg>
 +<svg xmlns="http://www.w3.org/2000/svg" width="640" height="560" viewBox="22 28 64 56"><path fill-rule="evenodd" fill="#fff" d="M34,36 H74 A5,5 0 0 1 79,41 V61 A5,5 0 0 1 74,66 H34 A5,5 0 0 1 29,61 V41 A5,5 0 0 1 34,36 Z M49,43 L49,59 L62,51 Z M40,71 H68 A2.5,2.5 0 0 1 68,76 H40 A2.5,2.5 0 0 1 40,71 Z"/></svg>
 diff --git a/gui/res/chiaking-logo.svg b/gui/res/chiaking-logo.svg
-index c87ebbf..84860b1 100644
+index c87ebbfd97ad4f99096e723fd00bb7608e8b8809..84860b13dc42ca5eed9d5d05bbfda6772c547f72 100644
 --- a/gui/res/chiaking-logo.svg
 +++ b/gui/res/chiaking-logo.svg
 @@ -1,1177 +1 @@
@@ -3735,7 +3777,7 @@ index c87ebbf..84860b1 100644
 -</svg>
 +<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="14 14 80 80"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8FF5D9"/><stop offset="1" stop-color="#3FB7D8"/></linearGradient></defs><rect x="16" y="16" width="76" height="76" rx="18" fill="url(#g)"/><path fill-rule="evenodd" fill="#0B1A24" d="M34,36 H74 A5,5 0 0 1 79,41 V61 A5,5 0 0 1 74,66 H34 A5,5 0 0 1 29,61 V41 A5,5 0 0 1 34,36 Z M49,43 L49,59 L62,51 Z M40,71 H68 A2.5,2.5 0 0 1 68,76 H40 A2.5,2.5 0 0 1 40,71 Z"/></svg>
 diff --git a/gui/res/chiaking.svg b/gui/res/chiaking.svg
-index afa0464..84860b1 100644
+index afa04644722587eb946a9a04ee600bd598eec917..84860b13dc42ca5eed9d5d05bbfda6772c547f72 100644
 --- a/gui/res/chiaking.svg
 +++ b/gui/res/chiaking.svg
 @@ -1,1869 +1 @@
@@ -6191,7 +6233,7 @@ literal 0
 HcmV?d00001
 
 diff --git a/gui/res/resources.qrc b/gui/res/resources.qrc
-index 05e52e0..c9659b3 100644
+index 05e52e063f38a1a627cfca533676ef439a742c02..c9659b3b4bdc18436575728d644ed17ca25e16d8 100644
 --- a/gui/res/resources.qrc
 +++ b/gui/res/resources.qrc
 @@ -30,4 +30,7 @@
@@ -6204,7 +6246,7 @@ index 05e52e0..c9659b3 100644
  </RCC>
 diff --git a/gui/src/autopair.cpp b/gui/src/autopair.cpp
 new file mode 100644
-index 0000000..06ff3cd
+index 0000000000000000000000000000000000000000..06ff3cd4b98be2d5999aad98f9455242739023a6
 --- /dev/null
 +++ b/gui/src/autopair.cpp
 @@ -0,0 +1,102 @@
@@ -6311,7 +6353,7 @@ index 0000000..06ff3cd
 +
 +}
 diff --git a/gui/src/main.cpp b/gui/src/main.cpp
-index 77dbe8f..5eb0e90 100644
+index 77dbe8f71e0003a23a2f5817c9f0fd6f14a442c1..5eb0e9015a924bc4be69214eb739586f5de3e443 100644
 --- a/gui/src/main.cpp
 +++ b/gui/src/main.cpp
 @@ -73,10 +73,10 @@ int real_main(int argc, char *argv[])
@@ -6338,7 +6380,7 @@ index 77dbe8f..5eb0e90 100644
  	if(!parser.isSet(profile_option))
  		use_alt_settings = true;
 diff --git a/gui/src/qml/Main.qml b/gui/src/qml/Main.qml
-index 141eacc..ac62f88 100644
+index 141eacc97d9ba9b6585b30f930a4844aa6d10755..ac62f8808e10dc99474c7e6f840559342fbac8db 100644
 --- a/gui/src/qml/Main.qml
 +++ b/gui/src/qml/Main.qml
 @@ -12,7 +12,7 @@ Item {
@@ -6360,7 +6402,7 @@ index 141eacc..ac62f88 100644
  
      function showRemindDialog(title, text, remotePlay, callback) {
 diff --git a/gui/src/qml/MainView.qml b/gui/src/qml/MainView.qml
-index bbb4af3..072c88a 100644
+index bbb4af38df5f30c83091a68a0136bd67edf8fd49..072c88a033e024f3d8c2c5c9c3bb1941254e5fbf 100644
 --- a/gui/src/qml/MainView.qml
 +++ b/gui/src/qml/MainView.qml
 @@ -10,19 +10,6 @@ Pane {
@@ -6513,7 +6555,7 @@ index bbb4af3..072c88a 100644
          sourceSize: Qt.size(Math.min(parent.width, parent.height) / 2, Math.min(parent.width, parent.height) / 2)
  
 diff --git a/gui/src/qml/ManualHostDialog.qml b/gui/src/qml/ManualHostDialog.qml
-index fb25dae..11fda5a 100644
+index fb25daef7c1729faf8341416ec90a1c05a0e9df9..11fda5a4123ad9fb57b87b55908cafd7962a9794 100644
 --- a/gui/src/qml/ManualHostDialog.qml
 +++ b/gui/src/qml/ManualHostDialog.qml
 @@ -16,13 +16,18 @@ DialogView {
@@ -6542,7 +6584,7 @@ index fb25dae..11fda5a 100644
              rowSpacing: 20
              columnSpacing: 20
 diff --git a/gui/src/qml/PSNLoginDialog.qml b/gui/src/qml/PSNLoginDialog.qml
-index 50a7000..48df305 100644
+index 50a700086991bc774ac31f82531f1aaf343f06b3..48df305a7d0dfe360f420af03f05d5431bbac0bf 100644
 --- a/gui/src/qml/PSNLoginDialog.qml
 +++ b/gui/src/qml/PSNLoginDialog.qml
 @@ -25,6 +25,8 @@ DialogView {
@@ -6596,7 +6638,7 @@ index 50a7000..48df305 100644
  
              C.TextField {
 diff --git a/gui/src/qml/RegistDialog.qml b/gui/src/qml/RegistDialog.qml
-index b67fede..051092e 100644
+index b67fedee4bc2e20e36c1aa44af7da07a915456a5..051092e6f09fef74b1dc3b82245a8dda6a10ca06 100644
 --- a/gui/src/qml/RegistDialog.qml
 +++ b/gui/src/qml/RegistDialog.qml
 @@ -10,6 +10,37 @@ import "controls" as C
@@ -6697,9 +6739,29 @@ index b67fede..051092e 100644
                  Layout.alignment: Qt.AlignRight
                  text: qsTr("PSN Online-ID:")
 diff --git a/gui/src/qml/SettingsDialog.qml b/gui/src/qml/SettingsDialog.qml
-index bace3ca..90aaf15 100644
+index bace3caefe98a4ac44a520bec402f62600b56bbf..62373fbb863483c573d62115cd1b61b37cfb6a86 100644
 --- a/gui/src/qml/SettingsDialog.qml
 +++ b/gui/src/qml/SettingsDialog.qml
+@@ -1636,16 +1636,16 @@ DialogView {
+ 
+                         Label {
+                             Layout.alignment: Qt.AlignRight
+-                            text: qsTr("Audio Volume:")
++                            text: qsTr("Game volume:")
+                         }
+ 
+                         C.Slider {
+                             Layout.preferredWidth: 250
+                             from: 0
+-                            to: 128
++                            to: 384 // 128 is 100 %, up to 300 %
+                             stepSize: 1
+                             value: Chiaki.settings.audioVolume
+-                            onMoved: Chiaki.settings.audioVolume = value
++                            onMoved: Chiaki.settings.audioVolume = Math.round(value)
+ 
+                             Label {
+                                 anchors {
 @@ -3136,7 +3136,7 @@ DialogView {
                      Layout.preferredWidth: 400
                      verticalAlignment: Text.AlignTop
@@ -6709,8 +6771,68 @@ index bace3ca..90aaf15 100644
                          <h2>Fork of Chiaki</h2> by Florian Markl at version 2.1.1
  
                          <p>This program is free software: you can redistribute it and/or modify
+diff --git a/gui/src/qml/StreamMenuWindow.qml b/gui/src/qml/StreamMenuWindow.qml
+index 3a860cc98521a04cc56398d9a84d0e0546bb2302..5eb6803eca20ce86379865e708a955c6284d3623 100644
+--- a/gui/src/qml/StreamMenuWindow.qml
++++ b/gui/src/qml/StreamMenuWindow.qml
+@@ -121,12 +121,13 @@ Window {
+                 Layout.rightMargin: 20
+                 orientation: Qt.Vertical
+                 from: 0
+-                to: 128
++                to: 384 // 128 is 100 %, up to 300 %
+                 Layout.preferredHeight: 100
+                 padding: 10
+-                stepSize: 1
++                stepSize: 6.4 // 5 %
++                snapMode: Slider.SnapAlways
+                 value: Chiaki.settings.audioVolume
+-                onMoved: Chiaki.settings.audioVolume = value
++                onMoved: Chiaki.settings.audioVolume = Math.round(value)
+                 KeyNavigation.left: closeButton
+                 KeyNavigation.right: muteButton
+                 Keys.onEscapePressed: streamMenuWindow.closeRequested()
+@@ -137,7 +138,7 @@ Window {
+                         horizontalCenter: parent.horizontalCenter
+                         leftMargin: 10
+                     }
+-                    text: ((parent.value / 128.0) * 100).toFixed(0) + qsTr("% Volume")
++                    text: ((parent.value / 128.0) * 100).toFixed(0) + qsTr("% Game volume")
+                 }
+             }
+ 
+diff --git a/gui/src/qml/StreamView.qml b/gui/src/qml/StreamView.qml
+index 7f8f5304039184877e5e4fb61493aa2cca2501a3..706e038cd43c3f53aaed876d98239ab517fdeb27 100644
+--- a/gui/src/qml/StreamView.qml
++++ b/gui/src/qml/StreamView.qml
+@@ -508,12 +508,13 @@ Item {
+                 Layout.rightMargin: 20
+                 orientation: Qt.Vertical
+                 from: 0
+-                to: 128
++                to: 384 // 128 is 100 %, up to 300 %
+                 Layout.preferredHeight: 100
+                 padding: 10
+-                stepSize: 1
++                stepSize: 6.4 // 5 %
++                snapMode: Slider.SnapAlways
+                 value: Chiaki.settings.audioVolume
+-                onMoved: Chiaki.settings.audioVolume = value
++                onMoved: Chiaki.settings.audioVolume = Math.round(value)
+                 KeyNavigation.left: closeButton
+                 KeyNavigation.right: muteButton
+                 Keys.onEscapePressed: menuController.close()
+@@ -524,7 +525,7 @@ Item {
+                         leftMargin: 10
+                     }
+                     text: {
+-                        ((parent.value / 128.0) * 100).toFixed(0) + qsTr("% Volume")
++                        ((parent.value / 128.0) * 100).toFixed(0) + qsTr("% Game volume")
+                     }
+                 }
+             }
 diff --git a/gui/src/qml/qtquickcontrols2.conf b/gui/src/qml/qtquickcontrols2.conf
-index 8932a6a..cd61a7a 100644
+index 8932a6afe7a839d21731f6cb05d0b009ac8a2235..cd61a7aac729a3a31aa9510efd40d47e660a82c8 100644
 --- a/gui/src/qml/qtquickcontrols2.conf
 +++ b/gui/src/qml/qtquickcontrols2.conf
 @@ -3,7 +3,7 @@ Style=Material
@@ -6723,7 +6845,7 @@ index 8932a6a..cd61a7a 100644
  [Material\Font]
  PixelSize=20
 diff --git a/gui/src/qmlbackend.cpp b/gui/src/qmlbackend.cpp
-index d188a79..1604cf2 100644
+index d188a7904c2c7f47d5780af924a4f0f2ed412c3d..1604cf29c399e2c585784e221621b80cc44e70f9 100644
 --- a/gui/src/qmlbackend.cpp
 +++ b/gui/src/qmlbackend.cpp
 @@ -6,6 +6,7 @@
@@ -6776,7 +6898,7 @@ index d188a79..1604cf2 100644
  {
      const auto &server = regist_dialog_server;
 diff --git a/gui/src/qmlmainwindow.cpp b/gui/src/qmlmainwindow.cpp
-index 93e0afa..292acce 100644
+index 93e0afa37759f1987aaff4cc06158a2bdbd0dafb..292acce54352568f3bf3a7fd5779cf3ff8e1f358 100644
 --- a/gui/src/qmlmainwindow.cpp
 +++ b/gui/src/qmlmainwindow.cpp
 @@ -20,6 +20,7 @@ extern "C" {
@@ -6808,8 +6930,37 @@ index 93e0afa..292acce 100644
                                  "You can switch back under Settings > Video > Renderer Backend."));
              goto renderer_backend_ready;
          }
+diff --git a/gui/src/streamsession.cpp b/gui/src/streamsession.cpp
+index 44d7a0e0627e46f9aca0ceb5cdd36a9dbc11c7a3..c0d9051e08aa8a173b53c6996f89bc9b42dc901b 100755
+--- a/gui/src/streamsession.cpp
++++ b/gui/src/streamsession.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+ 
+ #include <streamsession.h>
++#include <audiogain.h>
+ #include <settings.h>
+ #include <controllermanager.h>
+ 
+@@ -1978,7 +1979,16 @@ void StreamSession::PushAudioFrame(int16_t *og_buf, size_t samples_count)
+ 	if(audio_volume < SDL_MIX_MAXVOLUME)
+ 		SDL_MixAudioFormat((uint8_t *)buf.data(), (uint8_t *)og_buf, AUDIO_S16SYS, buf.size(), audio_volume);
+ 	else
++	{
+ 		memcpy(buf.data(), og_buf, (size_t)buf.size());
++		if(audio_volume > SDL_MIX_MAXVOLUME)
++		{
++			// Louder than the console sends it, up to 300 %
++			size_t channels = audio_out_sample_size / sizeof(int16_t);
++			float gain = qMin(audio_volume, 3 * SDL_MIX_MAXVOLUME) / (float)SDL_MIX_MAXVOLUME;
++			audio_apply_gain(reinterpret_cast<int16_t *>(buf.data()), (size_t)buf.size() / audio_out_sample_size, channels, gain, gain);
++		}
++	}
+ #if CHIAKI_GUI_ENABLE_SPEEX
+ 	// change samples to mono for processing with SPEEX
+ 	if(echo_resampler_buf && speech_processing_enabled && !muted)
 diff --git a/scripts/chiaki-ng.iss b/scripts/chiaki-ng.iss
-index 5f41f43..a8ac2d2 100644
+index 5f41f430d53d6eb312bc2d40e557f00e4dbc1b8f..a8ac2d2217e1617aa268ad8fc8601d704e698a48 100644
 --- a/scripts/chiaki-ng.iss
 +++ b/scripts/chiaki-ng.iss
 @@ -1,92 +1,92 @@
