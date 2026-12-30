@@ -6352,6 +6352,27 @@ index 0000000000000000000000000000000000000000..06ff3cd4b98be2d5999aad98f9455242
 +}
 +
 +}
+diff --git a/gui/src/controllermanager.cpp b/gui/src/controllermanager.cpp
+index c708c36f622a948ed6d3af0bdf17862aebae61dc..d877a35063c05370fedc2516fe08e0355287bc8b 100644
+--- a/gui/src/controllermanager.cpp
++++ b/gui/src/controllermanager.cpp
+@@ -128,7 +128,7 @@ static QSet<QPair<uint16_t, uint16_t>> chiaki_steam_virtual_controller_ids({
+ 
+ static ControllerManager *instance = nullptr;
+ 
+-#define UPDATE_INTERVAL_MS 4
++#define UPDATE_INTERVAL_MS 1 // as fast as a 1000 Hz controller or adapter
+ #define MOVE_CHECK_MS 1000
+ 
+ ControllerManager *ControllerManager::GetInstance()
+@@ -155,6 +155,7 @@ ControllerManager::ControllerManager(QObject *parent)
+ 
+ 	auto timer = new QTimer(this);
+ 	connect(timer, &QTimer::timeout, this, &ControllerManager::HandleEvents);
++	timer->setTimerType(Qt::PreciseTimer);
+ 	timer->start(UPDATE_INTERVAL_MS);
+ 	auto move_timer = new QTimer(this);
+ 	connect(move_timer, &QTimer::timeout, this, &ControllerManager::CheckMoved);
 diff --git a/gui/src/main.cpp b/gui/src/main.cpp
 index 77dbe8f71e0003a23a2f5817c9f0fd6f14a442c1..5eb0e9015a924bc4be69214eb739586f5de3e443 100644
 --- a/gui/src/main.cpp
@@ -6739,9 +6760,18 @@ index b67fedee4bc2e20e36c1aa44af7da07a915456a5..051092e6f09fef74b1dc3b82245a8dda
                  Layout.alignment: Qt.AlignRight
                  text: qsTr("PSN Online-ID:")
 diff --git a/gui/src/qml/SettingsDialog.qml b/gui/src/qml/SettingsDialog.qml
-index bace3caefe98a4ac44a520bec402f62600b56bbf..529ee7bbbd95899203507df28c1c570ed178125e 100644
+index bace3caefe98a4ac44a520bec402f62600b56bbf..3f2a108a380ed13a75b0fc2c0b7087dd30d3cfa6 100644
 --- a/gui/src/qml/SettingsDialog.qml
 +++ b/gui/src/qml/SettingsDialog.qml
+@@ -948,7 +948,7 @@ DialogView {
+ 
+                     Label {
+                         Layout.alignment: Qt.AlignRight
+-                        text: qsTr("(High Quality)")
++                        text: qsTr("(Default)")
+                     }
+ 
+                     Label {
 @@ -1438,7 +1438,7 @@ DialogView {
                              switch (Chiaki.settings.resolutionRemotePS5) {
                              case 1: rate = 2; break; // 360p
@@ -7040,6 +7070,61 @@ index 44d7a0e0627e46f9aca0ceb5cdd36a9dbc11c7a3..45602607ae744eb2a71f389606b02b3d
  #if CHIAKI_GUI_ENABLE_SPEEX
  	// change samples to mono for processing with SPEEX
  	if(echo_resampler_buf && speech_processing_enabled && !muted)
+diff --git a/lib/src/feedbacksender.c b/lib/src/feedbacksender.c
+index 817544a3ba05ec128837966435e056639143f350..89719c639837a4cf4702e1b9fbe9fb226f414dfe 100644
+--- a/lib/src/feedbacksender.c
++++ b/lib/src/feedbacksender.c
+@@ -5,7 +5,7 @@
+ 
+ #include <string.h>
+ 
+-#define FEEDBACK_STATE_TIMEOUT_MIN_MS 8 // minimum time to wait between sending 2 packets
++#define FEEDBACK_STATE_TIMEOUT_MIN_MS 4 // minimum time to wait between sending 2 packets
+ #define FEEDBACK_STATE_TIMEOUT_MAX_MS 200 // maximum time to wait between sending 2 packets
+ 
+ #define FEEDBACK_HISTORY_BUFFER_SIZE 0x10
+@@ -241,6 +241,12 @@ static bool state_cond_check(void *user)
+ 		|| feedback_sender->controller_state_changed;
+ }
+ 
++static bool history_cond_check(void *user)
++{
++	ChiakiFeedbackSender *feedback_sender = user;
++	return feedback_sender->should_stop || feedback_sender->history_packet_len > 0;
++}
++
+ static void *feedback_sender_thread_func(void *user)
+ {
+ 	ChiakiFeedbackSender *feedback_sender = user;
+@@ -277,6 +283,20 @@ static void *feedback_sender_thread_func(void *user)
+ 			err = CHIAKI_ERR_SUCCESS;
+ 		}
+ 
++		// Sticks and motion of a 1000 Hz controller would flood a weak network, so those wait a few ms.
++		// Buttons don't wait: these are in the history.
++		if(!feedback_sender->should_stop && feedback_sender->controller_state_changed && feedback_sender->history_packet_len == 0)
++		{
++			uint64_t since_ms = chiaki_time_now_monotonic_ms() - last_feedback_state_ms;
++			if(since_ms < FEEDBACK_STATE_TIMEOUT_MIN_MS)
++			{
++				err = chiaki_cond_timedwait_pred(&feedback_sender->state_cond, &feedback_sender->state_mutex,
++						FEEDBACK_STATE_TIMEOUT_MIN_MS - since_ms, history_cond_check, feedback_sender);
++				if(err != CHIAKI_ERR_SUCCESS && err != CHIAKI_ERR_TIMEOUT)
++					break;
++			}
++		}
++
+ 		if(feedback_sender->should_stop)
+ 			break;
+ 
+@@ -291,7 +311,6 @@ static void *feedback_sender_thread_func(void *user)
+ 
+ 		if(feedback_sender->controller_state_changed)
+ 		{
+-			// TODO: FEEDBACK_STATE_TIMEOUT_MIN_MS
+ 			feedback_sender->controller_state_changed = false;
+ 			send_feedback_state = true;
+ 
 diff --git a/scripts/chiaki-ng.iss b/scripts/chiaki-ng.iss
 index 5f41f430d53d6eb312bc2d40e557f00e4dbc1b8f..a8ac2d2217e1617aa268ad8fc8601d704e698a48 100644
 --- a/scripts/chiaki-ng.iss
