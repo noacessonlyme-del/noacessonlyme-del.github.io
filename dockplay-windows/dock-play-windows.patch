@@ -6739,9 +6739,18 @@ index b67fedee4bc2e20e36c1aa44af7da07a915456a5..051092e6f09fef74b1dc3b82245a8dda
                  Layout.alignment: Qt.AlignRight
                  text: qsTr("PSN Online-ID:")
 diff --git a/gui/src/qml/SettingsDialog.qml b/gui/src/qml/SettingsDialog.qml
-index bace3caefe98a4ac44a520bec402f62600b56bbf..62373fbb863483c573d62115cd1b61b37cfb6a86 100644
+index bace3caefe98a4ac44a520bec402f62600b56bbf..529ee7bbbd95899203507df28c1c570ed178125e 100644
 --- a/gui/src/qml/SettingsDialog.qml
 +++ b/gui/src/qml/SettingsDialog.qml
+@@ -1438,7 +1438,7 @@ DialogView {
+                             switch (Chiaki.settings.resolutionRemotePS5) {
+                             case 1: rate = 2; break; // 360p
+                             case 2: rate = 6; break; // 540p
+-                            case 3: rate = 10; break; // 720p
++                            case 3: rate = 5; break; // 720p
+                             case 4: rate = 15; break; // 1080p
+                             }
+                             return rate;
 @@ -1636,16 +1636,16 @@ DialogView {
  
                          Label {
@@ -6930,8 +6939,30 @@ index 93e0afa37759f1987aaff4cc06158a2bdbd0dafb..292acce54352568f3bf3a7fd5779cf3f
                                  "You can switch back under Settings > Video > Renderer Backend."));
              goto renderer_backend_ready;
          }
+diff --git a/gui/src/settings.cpp b/gui/src/settings.cpp
+index 8b5b94901bd2cfc5a271a80b5437b707f2328454..05177e91ad1bcb5b066f7a868f9e2cbe5c815b53 100644
+--- a/gui/src/settings.cpp
++++ b/gui/src/settings.cpp
+@@ -686,7 +686,7 @@ static const QMap<PlaceboPreset, QString> placebo_preset_values = {
+ 	{ PlaceboPreset::Custom, "custom" }
+ };
+ 
+-static const PlaceboPreset placebo_preset_default = PlaceboPreset::HighQuality;
++static const PlaceboPreset placebo_preset_default = PlaceboPreset::Default;
+ 
+ PlaceboPreset Settings::GetPlaceboPreset() const
+ {
+@@ -1133,6 +1133,8 @@ ChiakiConnectVideoProfile Settings::GetVideoProfileRemotePS5()
+ 	unsigned int bitrate = GetBitrateRemotePS5();
+ 	if(bitrate)
+ 		profile.bitrate = bitrate;
++	else if(GetResolutionRemotePS5() == CHIAKI_VIDEO_RESOLUTION_PRESET_720p)
++		profile.bitrate = 5000; // H265 needs less, and a smaller stream lags less over the internet
+ 	profile.codec = GetCodecRemotePS5();
+ 	return profile;
+ }
 diff --git a/gui/src/streamsession.cpp b/gui/src/streamsession.cpp
-index 44d7a0e0627e46f9aca0ceb5cdd36a9dbc11c7a3..c0d9051e08aa8a173b53c6996f89bc9b42dc901b 100755
+index 44d7a0e0627e46f9aca0ceb5cdd36a9dbc11c7a3..45602607ae744eb2a71f389606b02b3d10009ae9 100755
 --- a/gui/src/streamsession.cpp
 +++ b/gui/src/streamsession.cpp
 @@ -1,6 +1,7 @@
@@ -6942,7 +6973,57 @@ index 44d7a0e0627e46f9aca0ceb5cdd36a9dbc11c7a3..c0d9051e08aa8a173b53c6996f89bc9b
  #include <settings.h>
  #include <controllermanager.h>
  
-@@ -1978,7 +1979,16 @@ void StreamSession::PushAudioFrame(int16_t *og_buf, size_t samples_count)
+@@ -13,6 +14,7 @@
+ 
+ #include <QKeyEvent>
+ #include <QMutexLocker>
++#include <QNetworkInterface>
+ #include <QtMath>
+ #include <atomic>
+ 
+@@ -259,6 +261,32 @@ static bool isLocalAddress(QString host)
+     return false;
+ }
+ 
++// With a Tailscale subnet router the console keeps its home address everywhere, so an address from a
++// home network only counts as local when this computer is on that network as well.
++static bool isOnOwnNetwork(const QString &host)
++{
++	const QHostAddress address(host);
++	if(address.protocol() != QAbstractSocket::IPv4Protocol)
++		return true;
++	bool any = false;
++	for(const QNetworkInterface &iface : QNetworkInterface::allInterfaces())
++	{
++		const auto flags = iface.flags();
++		if(!(flags & QNetworkInterface::IsUp) || !(flags & QNetworkInterface::IsRunning) || (flags & QNetworkInterface::IsLoopBack)
++			|| iface.humanReadableName().contains("tailscale", Qt::CaseInsensitive))
++			continue;
++		for(const QNetworkAddressEntry &entry : iface.addressEntries())
++		{
++			if(entry.ip().protocol() != QAbstractSocket::IPv4Protocol || entry.prefixLength() < 1)
++				continue;
++			any = true;
++			if(address.isInSubnet(entry.ip(), entry.prefixLength()))
++				return true;
++		}
++	}
++	return !any;
++}
++
+ StreamSessionConnectInfo::StreamSessionConnectInfo(
+ 		Settings *settings,
+ 		ChiakiTarget target,
+@@ -285,7 +313,7 @@ StreamSessionConnectInfo::StreamSessionConnectInfo(
+ 	audio_volume = settings->GetAudioVolume();
+ 	log_file = CreateLogFilename();
+ 	// local connection
+-	if(duid.isEmpty() && isLocalAddress(host))
++	if(duid.isEmpty() && isLocalAddress(host) && isOnOwnNetwork(host))
+ 		video_profile = chiaki_target_is_ps5(target) ? settings->GetVideoProfileLocalPS5(): settings->GetVideoProfileLocalPS4();
+ 	// remote connection
+ 	else
+@@ -1978,7 +2006,16 @@ void StreamSession::PushAudioFrame(int16_t *og_buf, size_t samples_count)
  	if(audio_volume < SDL_MIX_MAXVOLUME)
  		SDL_MixAudioFormat((uint8_t *)buf.data(), (uint8_t *)og_buf, AUDIO_S16SYS, buf.size(), audio_volume);
  	else

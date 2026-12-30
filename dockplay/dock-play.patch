@@ -1,5 +1,5 @@
 diff --git a/android/app/build.gradle b/android/app/build.gradle
-index 266363ea5158da8f3005e516797f5f998165075c..3e1b4945ebadd92897ed7660490fedb279b00cac 100644
+index 266363ea5158da8f3005e516797f5f998165075c..747e721fe48bef2ee64697b8d7c3bd44df8fdeb5 100644
 --- a/android/app/build.gradle
 +++ b/android/app/build.gradle
 @@ -26,11 +26,11 @@ android {
@@ -13,8 +13,8 @@ index 266363ea5158da8f3005e516797f5f998165075c..3e1b4945ebadd92897ed7660490fedb2
          targetSdk 36
 -        versionCode 33
 -        versionName "1.2.1"
-+        versionCode 3
-+        versionName "3.0"
++        versionCode 4
++        versionName "4.0"
          externalNativeBuild {
              cmake {
                  // Reproducible builds: no build machine paths in the native code (e.g. from __FILE__),
@@ -764,6 +764,73 @@ index e4597a5c12418db975195d8e8c6e311525e4c894..277054388b33ea933f3919193eb3223f
  JNIEXPORT void JNICALL JNI_FCN(sessionSetHapticsDevice)(JNIEnv *env, jobject obj, jlong ptr, jint device_id)
  {
  	AndroidChiakiSession *session = (AndroidChiakiSession *)ptr;
+diff --git a/android/app/src/main/java/com/metallic/chiaki/common/HomeNetwork.kt b/android/app/src/main/java/com/metallic/chiaki/common/HomeNetwork.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..f0e5fcdac7cd5787339afd9e561a71a525a464ce
+--- /dev/null
++++ b/android/app/src/main/java/com/metallic/chiaki/common/HomeNetwork.kt
+@@ -0,0 +1,61 @@
++// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
++
++package com.metallic.chiaki.common
++
++import java.net.Inet4Address
++import java.net.NetworkInterface
++
++/**
++ * Tells playing at home from playing over the internet. With a subnet router the console keeps its
++ * home address everywhere, so the address alone doesn't say it: only a device on the same network
++ * is at home.
++ */
++object HomeNetwork
++{
++	class Network(val address: ByteArray, val prefixLength: Int)
++
++	fun isAway(host: String) = isAway(host, ownNetworks())
++
++	internal fun isAway(host: String, networks: List<Network>): Boolean
++	{
++		if(Tailscale.isAddress(host))
++			return true
++		// Names stay as they were: they come from discovery on this network
++		val address = parse(host) ?: return false
++		// Without knowing the own networks, don't lower the quality on a guess
++		if(networks.isEmpty())
++			return false
++		return networks.none { contains(it, address) }
++	}
++
++	internal fun parse(host: String): ByteArray?
++	{
++		val parts = host.trim().split('.')
++		if(parts.size != 4)
++			return null
++		return ByteArray(4) { i -> parts[i].toIntOrNull()?.takeIf { it in 0..255 }?.toByte() ?: return null }
++	}
++
++	private fun contains(network: Network, address: ByteArray): Boolean
++	{
++		if(network.address.size != 4 || network.prefixLength !in 1..32)
++			return false
++		fun toInt(bytes: ByteArray) = bytes.fold(0) { value, byte -> (value shl 8) or (byte.toInt() and 0xff) }
++		return (toInt(network.address) xor toInt(address)) ushr (32 - network.prefixLength) == 0
++	}
++
++	/** Wi-Fi, cable and an own hotspot, but not a VPN's */
++	private fun ownNetworks(): List<Network> =
++		try
++		{
++			NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
++				.filter { it.isUp && !it.isLoopback && !it.isPointToPoint && !it.name.startsWith("tun") }
++				.flatMap { it.interfaceAddresses }
++				.filter { it.address is Inet4Address }
++				.map { Network(it.address.address, it.networkPrefixLength.toInt()) }
++		}
++		catch(e: Exception)
++		{
++			emptyList()
++		}
++}
 diff --git a/android/app/src/main/java/com/metallic/chiaki/common/Preferences.kt b/android/app/src/main/java/com/metallic/chiaki/common/Preferences.kt
 index d5939bb1377ad7b710ee317fa63003e6cdc548e8..bd6d2a4e7a2ebb74ac44562bc50aadad18a47916 100644
 --- a/android/app/src/main/java/com/metallic/chiaki/common/Preferences.kt
@@ -872,7 +939,7 @@ index f489f49050e342dc9e722239615973f42ca9c201..55d7502dd12334f860f7e8535cad0e44
  	 * @param deviceId [android.media.AudioDeviceInfo.getId] of a DualSense's USB audio to play the haptics on, 0 for none
  	 */
 diff --git a/android/app/src/main/java/com/metallic/chiaki/main/MainActivity.kt b/android/app/src/main/java/com/metallic/chiaki/main/MainActivity.kt
-index 74b10de310c69b45b1c46acabeed7a8822a125a0..2a6b4f9e01d4a191e0d8406af5cc8eef947e74f4 100644
+index 74b10de310c69b45b1c46acabeed7a8822a125a0..7197eff3502271c34823aa8032ba29aa2f2243c4 100644
 --- a/android/app/src/main/java/com/metallic/chiaki/main/MainActivity.kt
 +++ b/android/app/src/main/java/com/metallic/chiaki/main/MainActivity.kt
 @@ -9,7 +9,6 @@ import android.content.Intent
@@ -986,7 +1053,7 @@ index 74b10de310c69b45b1c46acabeed7a8822a125a0..2a6b4f9e01d4a191e0d8406af5cc8eef
  				val preferences = Preferences(this)
  				startStream(host, ConnectInfo(host.isPS5, host.host, registeredHost.rpRegistKey, registeredHost.rpKey,
 -					preferences.videoProfile(registeredHost.serverMac, host.isPS5, away = false),
-+					preferences.videoProfile(registeredHost.serverMac, host.isPS5, away = Tailscale.isAddress(host.host)),
++					preferences.videoProfile(registeredHost.serverMac, host.isPS5, away = HomeNetwork.isAway(host.host)),
  					enableDualSense = host.isPS5 && preferences.dualSenseEnabled))
  			}
  
@@ -1920,6 +1987,39 @@ index 23b1f4f00c95ae94a570f2c18395c3ac05a0e9f3..cf1e54906c7bf2fcd6a3a15d77559a6d
  
          <Preference
              app:key="about_source"
+diff --git a/android/app/src/test/java/com/metallic/chiaki/common/HomeNetworkTest.kt b/android/app/src/test/java/com/metallic/chiaki/common/HomeNetworkTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..0d2430757227712c3c50b3d8296f7e2f349f27c8
+--- /dev/null
++++ b/android/app/src/test/java/com/metallic/chiaki/common/HomeNetworkTest.kt
+@@ -0,0 +1,27 @@
++// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
++
++package com.metallic.chiaki.common
++
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class HomeNetworkTest
++{
++	private fun network(address: String, prefix: Int) = HomeNetwork.Network(HomeNetwork.parse(address)!!, prefix)
++
++	@Test
++	fun away()
++	{
++		val home = listOf(network("192.168.2.40", 24))
++		val work = listOf(network("192.168.1.40", 24))
++		val mobile = listOf(network("10.130.7.9", 30))
++		assertFalse(HomeNetwork.isAway("192.168.2.8", home))
++		assertTrue(HomeNetwork.isAway("192.168.2.8", work))
++		assertTrue(HomeNetwork.isAway("192.168.2.8", mobile))
++		assertTrue(HomeNetwork.isAway("100.101.102.103", home))
++		assertFalse(HomeNetwork.isAway("192.168.2.8", emptyList()))
++		assertFalse(HomeNetwork.isAway("ps5.local", work))
++		assertFalse(HomeNetwork.isAway("192.168.2.8", work + home))
++	}
++}
 diff --git a/android/app/src/test/java/com/metallic/chiaki/regist/AutoPairTest.kt b/android/app/src/test/java/com/metallic/chiaki/regist/AutoPairTest.kt
 new file mode 100644
 index 0000000000000000000000000000000000000000..b331a28abc3efab6029920bf902e14635362a800

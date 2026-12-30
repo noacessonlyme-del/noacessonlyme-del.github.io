@@ -51,7 +51,7 @@ jobs:
           } > src/android/local.properties
       - name: Build
         working-directory: src/android
-        run: ./gradlew --no-daemon testFdroidReleaseUnitTest --tests "*AutoPairTest" assembleFdroidRelease -x lintVitalFdroidRelease -x lintVitalAnalyzeFdroidRelease
+        run: ./gradlew --no-daemon testFdroidReleaseUnitTest --tests "*AutoPairTest" --tests "*HomeNetworkTest" assembleFdroidRelease -x lintVitalFdroidRelease -x lintVitalAnalyzeFdroidRelease
       - name: Publish the APK
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
